@@ -46,6 +46,10 @@ func RenderModals(c *ui.Context, coord *app.Coordinator, activeTab *app.TabState
 		renderModalOverlay(c, func() { coord.ShowWorkspacesModal = false; coord.Invalidate() }, func() { WorkspacesModal(c, coord) })
 		return
 	}
+	if coord.ShowCompressModal {
+		renderModalOverlay(c, func() { coord.CloseCompressModal() }, func() { CompressModal(c, coord) })
+		return
+	}
 }
 
 // renderModalOverlay mounts a full-screen modal backdrop on the overlay layer,

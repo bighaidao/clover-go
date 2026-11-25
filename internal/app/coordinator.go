@@ -4,10 +4,12 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bighaidao/clover-go/internal/config"
 	"github.com/bighaidao/clover-go/internal/domain"
+	"github.com/bighaidao/clover-go/internal/fs"
 	"github.com/bighaidao/clover-go/internal/icon"
 	"github.com/bighaidao/clover-go/internal/macos"
 	"github.com/bighaidao/clover-go/internal/search"
@@ -140,6 +142,26 @@ type Coordinator struct {
 	ActiveWorkspaceID   string
 	WorkspaceDraftName  string
 
+	// Advanced Compress Modal & Archive Task State
+	ShowCompressModal    bool
+	CompressPane         *PaneState
+	CompressSources      []string
+	CompressOutputDir    string
+	CompressOutputName   string
+	CompressFormat       fs.ArchiveFormat
+	CompressMode         fs.CompressMode
+	CompressLevel        fs.CompressLevel
+	CompressPassword     string
+	CompressSplitSize    string
+	CompressShowPassword bool
+	CompressError        string
+	ArchiveTaskRunning   bool
+	ArchiveTaskLabel     string
+	ArchiveTaskPercent   float32
+	ArchiveTaskCurrent   string
+	archiveMu            sync.Mutex
+	archiveCancel        context.CancelFunc
+
 	watcherMu         sync.Mutex // guards watcher & activeWatchedPath against concurrent Close/restart
 	watcher           *macos.DirWatcher
 	activeWatchedPath string
@@ -147,6 +169,10 @@ type Coordinator struct {
 	// 否则在右栏浏览时左栏的 FSEvents 变动不会自动刷新。
 	secondaryWatcher     *macos.DirWatcher
 	secondaryWatchedPath string
+	previewGen           atomic.Uint64
+	closed               atomic.Bool
+	searchMu             sync.Mutex
+	searchCancels        map[*PaneState]context.CancelFunc
 	runOnMain            MainRunner
 	invalidate           func()
 }
@@ -160,16 +186,24 @@ func NewCoordinator(initialPath string, prefs *config.PrefsManager, ws *config.W
 	}
 
 	sbWidth := p.SidebarWidth
-	if sbWidth < 120 || sbWidth > 300 {
+	if sbWidth <= 0 {
 		sbWidth = 155
+	} else if sbWidth < 120 {
+		sbWidth = 120
+	} else if sbWidth > 320 {
+		sbWidth = 320
 	}
 	dpRatio := p.DualPaneRatio
 	if dpRatio < 10 || dpRatio > 90 {
 		dpRatio = 50
 	}
 	pvWidth := p.PreviewWidth
-	if pvWidth < 180 || pvWidth > 500 {
-		pvWidth = 250
+	if pvWidth <= 0 {
+		pvWidth = 260
+	} else if pvWidth < 220 {
+		pvWidth = 220
+	} else if pvWidth > 480 {
+		pvWidth = 480
 	}
 
 	colName := p.ColWidthName
@@ -178,19 +212,19 @@ func NewCoordinator(initialPath string, prefs *config.PrefsManager, ws *config.W
 	}
 	colCreate := p.ColWidthCreateTime
 	if colCreate < 50 || colCreate > 500 {
-		colCreate = 115
+		colCreate = 132
 	}
 	colMod := p.ColWidthModTime
 	if colMod < 50 || colMod > 500 {
-		colMod = 115
+		colMod = 132
 	}
 	colSize := p.ColWidthSize
 	if colSize < 40 || colSize > 300 {
-		colSize = 70
+		colSize = 82
 	}
 	colKind := p.ColWidthKind
 	if colKind < 50 || colKind > 400 {
-		colKind = 90
+		colKind = 100
 	}
 
 	// SortOptionsFromPrefs maps persisted preference strings (validated at load
@@ -286,10 +320,10 @@ func (c *Coordinator) UpdatePreviewWidthInMemory(dx float32) {
 		c.isDraggingPreview = true
 	}
 	newW := c.PreviewWidth - dx
-	if newW < 180 {
-		newW = 180
-	} else if newW > 500 {
-		newW = 500
+	if newW < 220 {
+		newW = 220
+	} else if newW > 480 {
+		newW = 480
 	}
 	c.PreviewWidth = newW
 	c.Invalidate()
@@ -441,13 +475,13 @@ func (c *Coordinator) ResetColWidth(col string) {
 		c.ColWidthName = 220
 		c.NameColManual = false
 	case "create_time":
-		c.ColWidthCreateTime = 115
+		c.ColWidthCreateTime = 132
 	case "mod_time":
-		c.ColWidthModTime = 115
+		c.ColWidthModTime = 132
 	case "size":
-		c.ColWidthSize = 70
+		c.ColWidthSize = 82
 	case "kind":
-		c.ColWidthKind = 90
+		c.ColWidthKind = 100
 	}
 	c.SaveColWidths()
 	c.Invalidate()
@@ -473,10 +507,10 @@ func (c *Coordinator) ToggleColumnVisible(col string) {
 func (c *Coordinator) ResetAllColumns() {
 	c.ColWidthName = 220
 	c.NameColManual = false
-	c.ColWidthCreateTime = 115
-	c.ColWidthModTime = 115
-	c.ColWidthSize = 70
-	c.ColWidthKind = 90
+	c.ColWidthCreateTime = 132
+	c.ColWidthModTime = 132
+	c.ColWidthSize = 82
+	c.ColWidthKind = 100
 	c.HideColCreateTime = false
 	c.HideColModTime = false
 	c.HideColSize = false
@@ -500,8 +534,13 @@ func (c *Coordinator) SaveColWidths() {
 	_ = c.Prefs.Save(p)
 }
 
-// Close gracefully releases background resources including file watchers.
+// Close gracefully releases background resources including file watchers,
+// active searches, and preview decoders.
 func (c *Coordinator) Close() {
+	c.closed.Store(true)
+	c.cancelAllSearches()
+	c.CancelArchiveTask()
+	c.ClosePreviewResources()
 	c.watcherMu.Lock()
 	defer c.watcherMu.Unlock()
 	if c.watcher != nil {
@@ -520,6 +559,15 @@ func (c *Coordinator) restartWatcher(path string) {
 	c.watcherMu.Lock()
 	defer c.watcherMu.Unlock()
 
+	if c.closed.Load() || path == "" || fs.IsArchiveVirtualPath(path) {
+		if c.watcher != nil {
+			c.watcher.Stop()
+			c.watcher = nil
+		}
+		c.activeWatchedPath = ""
+		return
+	}
+
 	norm := domain.NormalizePath(path)
 	if c.watcher != nil && c.activeWatchedPath == norm {
 		return
@@ -537,8 +585,8 @@ func (c *Coordinator) restartWatcher(path string) {
 }
 
 // restartSecondaryWatcher watches the other pane's directory in dual-pane
-// mode, or stops watching when path is empty or is the pane the primary
-// watcher already follows.
+// mode, or stops watching when path is empty, is an archive virtual path,
+// or is the pane the primary watcher already follows.
 func (c *Coordinator) restartSecondaryWatcher(path string) {
 	c.watcherMu.Lock()
 	defer c.watcherMu.Unlock()
@@ -551,7 +599,7 @@ func (c *Coordinator) restartSecondaryWatcher(path string) {
 		c.secondaryWatchedPath = ""
 	}
 
-	if path == "" {
+	if c.closed.Load() || path == "" || fs.IsArchiveVirtualPath(path) {
 		stop()
 		return
 	}
@@ -573,10 +621,21 @@ func (c *Coordinator) restartSecondaryWatcher(path string) {
 }
 
 // TogglePreview flips the preview pane visibility and persists it to preferences.
+// When turning on, it immediately loads the active selection's preview so lazy
+// preview loading populates without requiring a re-click.
 func (c *Coordinator) TogglePreview() {
 	c.ShowPreview = !c.ShowPreview
 	if !c.ShowPreview {
 		c.ClosePreviewResources()
+	} else if c.Tabs != nil {
+		if activeTab := c.Tabs.ActiveTab(); activeTab != nil {
+			pane := activeTab.ActivePane()
+			if pane != nil && pane.SelectedIdx >= 0 && pane.SelectedIdx < len(pane.DisplayEntries) {
+				c.LoadPreview(pane.DisplayEntries[pane.SelectedIdx], func() {
+					c.Invalidate()
+				})
+			}
+		}
 	}
 	if c.Prefs != nil {
 		p := c.Prefs.Get()
@@ -586,13 +645,16 @@ func (c *Coordinator) TogglePreview() {
 	c.Invalidate()
 }
 
-// ClosePreviewResources cleanly releases heavy preview resources such as looping video decoders.
+// ClosePreviewResources cleanly releases heavy preview resources such as looping video decoders
+// and invalidates any in-flight async preview loads.
 func (c *Coordinator) ClosePreviewResources() {
+	c.previewGen.Add(1)
 	if c.CurrentVideoPlayer != nil {
 		c.CurrentVideoPlayer.Close()
 		c.CurrentVideoPlayer = nil
 		c.CurrentVideoPath = ""
 	}
+	c.CurrentPreview = nil
 	c.CurrentEditorState = nil
 	c.CurrentEditorPath = ""
 }
@@ -666,6 +728,45 @@ func (c *Coordinator) ToggleView() {
 	}
 }
 
+func (c *Coordinator) beginSearchContext(pane *PaneState) context.Context {
+	c.searchMu.Lock()
+	defer c.searchMu.Unlock()
+	if c.searchCancels == nil {
+		c.searchCancels = make(map[*PaneState]context.CancelFunc)
+	}
+	if prev, ok := c.searchCancels[pane]; ok && prev != nil {
+		prev()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	c.searchCancels[pane] = cancel
+	return ctx
+}
+
+func (c *Coordinator) cancelPaneSearch(pane *PaneState) {
+	c.searchMu.Lock()
+	var cancel context.CancelFunc
+	if c.searchCancels != nil {
+		cancel = c.searchCancels[pane]
+		delete(c.searchCancels, pane)
+	}
+	c.searchMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (c *Coordinator) cancelAllSearches() {
+	c.searchMu.Lock()
+	cancels := c.searchCancels
+	c.searchCancels = nil
+	c.searchMu.Unlock()
+	for _, cancel := range cancels {
+		if cancel != nil {
+			cancel()
+		}
+	}
+}
+
 // SearchCurrentTab performs a recursive search across the pane's directory.
 func (c *Coordinator) SearchCurrentTab(ctx context.Context, pane *PaneState, query string, onDone func([]domain.FileInfo)) {
 	if pane == nil {
@@ -673,8 +774,14 @@ func (c *Coordinator) SearchCurrentTab(ctx context.Context, pane *PaneState, que
 	}
 	path := pane.Path
 	go func() {
-		results, _ := c.Search.Search(ctx, path, query, 100)
+		results, err := c.Search.Search(ctx, path, query, 100)
+		if err != nil || ctx.Err() != nil {
+			return
+		}
 		c.runOnMain(func() {
+			if ctx.Err() != nil || c.closed.Load() {
+				return
+			}
 			if onDone != nil {
 				onDone(results)
 			}
@@ -692,6 +799,7 @@ func (c *Coordinator) StartSearch(pane *PaneState) {
 	query := strings.TrimSpace(pane.FilterQuery)
 	if query == "" {
 		// Clearing the query exits search mode and reloads the real directory.
+		c.cancelPaneSearch(pane)
 		pane.IsSearchMode = false
 		c.LoadPane(pane, nil)
 		return
@@ -703,7 +811,8 @@ func (c *Coordinator) StartSearch(pane *PaneState) {
 	pane.Chosen.Clear()
 
 	gen := pane.LoadGen
-	c.SearchCurrentTab(context.Background(), pane, query, func(results []domain.FileInfo) {
+	ctx := c.beginSearchContext(pane)
+	c.SearchCurrentTab(ctx, pane, query, func(results []domain.FileInfo) {
 		if gen != pane.LoadGen {
 			return // stale search response, discard
 		}

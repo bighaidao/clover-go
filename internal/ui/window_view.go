@@ -3,6 +3,8 @@ package ui
 import (
 	"fmt"
 	"path/filepath"
+	"sync"
+	"time"
 
 	"github.com/bighaidao/clover-go/internal/app"
 	"github.com/bighaidao/clover-go/internal/config"
@@ -12,9 +14,84 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+const splitPrefsDebounce = 250 * time.Millisecond
+
+// splitPrefsDebouncer coalesces high-frequency (120Hz) split-divider drag updates
+// into a single trailing Prefs.Save call after the user stops dragging.
+type splitPrefsDebouncer struct {
+	mu            sync.Mutex
+	timer         *time.Timer
+	gen           uint64
+	prefs         *config.PrefsManager
+	hasSidebar    bool
+	sidebarWidth  float32
+	hasDualRatio  bool
+	dualPaneRatio float32
+}
+
+func (d *splitPrefsDebouncer) scheduleSidebar(prefs *config.PrefsManager, width float32) {
+	if prefs == nil {
+		return
+	}
+	d.mu.Lock()
+	d.prefs = prefs
+	d.hasSidebar = true
+	d.sidebarWidth = width
+	d.resetLocked()
+	d.mu.Unlock()
+}
+
+func (d *splitPrefsDebouncer) scheduleDualRatio(prefs *config.PrefsManager, ratio float32) {
+	if prefs == nil {
+		return
+	}
+	d.mu.Lock()
+	d.prefs = prefs
+	d.hasDualRatio = true
+	d.dualPaneRatio = ratio
+	d.resetLocked()
+	d.mu.Unlock()
+}
+
+func (d *splitPrefsDebouncer) resetLocked() {
+	d.gen++
+	gen := d.gen
+	if d.timer != nil {
+		d.timer.Stop()
+	}
+	d.timer = time.AfterFunc(splitPrefsDebounce, func() {
+		d.flush(gen)
+	})
+}
+
+func (d *splitPrefsDebouncer) flush(gen uint64) {
+	d.mu.Lock()
+	if gen != d.gen || d.prefs == nil {
+		d.mu.Unlock()
+		return
+	}
+	prefs := d.prefs
+	hasSidebar, sidebarWidth := d.hasSidebar, d.sidebarWidth
+	hasDualRatio, dualPaneRatio := d.hasDualRatio, d.dualPaneRatio
+	d.hasSidebar = false
+	d.hasDualRatio = false
+	d.timer = nil
+	d.mu.Unlock()
+
+	p := prefs.Get()
+	if hasSidebar {
+		p.SidebarWidth = sidebarWidth
+	}
+	if hasDualRatio {
+		p.DualPaneRatio = dualPaneRatio
+	}
+	_ = prefs.Save(p)
+}
+
 // AppState coordinates the root window presentation state.
 type AppState struct {
-	Coord *app.Coordinator
+	Coord      *app.Coordinator
+	splitPrefs splitPrefsDebouncer
 }
 
 // NewAppState initializes the presentation state wrapper.
@@ -76,13 +153,16 @@ func (s *AppState) View(c *ui.Context) {
 				s.Coord.LoadPane(activePane, nil)
 			})
 		}, func() {
-			ui.Row(c).Grow(1).FillHeight().AlignItems(ui.Stretch).Children(func() {
+			ui.Row(c).Grow(1).MinWidth(0).FillHeight().AlignItems(ui.Stretch).Children(func() {
+				// Crisp 1px separator between translucent Vibrancy sidebar and content area
+				ui.Box(c).Width(1).Shrink(0).FillHeight().Background(pal.Line)
+
 				// Content Area
-				renderContentArea(c, s.Coord, activeTab)
+				s.renderContentArea(c, activeTab)
 
 				// Optional Preview Pane (⇧⌘P)
 				if s.Coord.ShowPreview {
-					ui.Box(c).Width(1).FillHeight().Background(pal.Line)
+					ui.Box(c).Width(1).Shrink(0).FillHeight().Background(pal.Line)
 					PreviewPaneView(c, s.Coord, activeTab)
 				}
 			})
@@ -93,9 +173,7 @@ func (s *AppState) View(c *ui.Context) {
 			} else if s.Coord.SidebarWidth > 320 {
 				s.Coord.SidebarWidth = 320
 			}
-			p := s.Coord.Prefs.Get()
-			p.SidebarWidth = s.Coord.SidebarWidth
-			_ = s.Coord.Prefs.Save(p)
+			s.splitPrefs.scheduleSidebar(s.Coord.Prefs, s.Coord.SidebarWidth)
 		}
 
 		// 4. Status Bar
@@ -112,7 +190,8 @@ func (s *AppState) View(c *ui.Context) {
 	s.Coord.FocusFilter = false
 }
 
-func renderContentArea(c *ui.Context, coord *app.Coordinator, tab *app.TabState) {
+func (s *AppState) renderContentArea(c *ui.Context, tab *app.TabState) {
+	coord := s.Coord
 	if !tab.IsDual || tab.RightPane == nil {
 		renderSinglePane(c, coord, tab, &tab.PaneState, true, 0)
 		return
@@ -124,17 +203,16 @@ func renderContentArea(c *ui.Context, coord *app.Coordinator, tab *app.TabState)
 		renderSinglePane(c, coord, tab, tab.RightPane, tab.ActiveIdx == 1, 1)
 	}).Fill()
 	if dpSplit.Changed() {
-		p := coord.Prefs.Get()
-		p.DualPaneRatio = coord.DualPaneRatio
-		_ = coord.Prefs.Save(p)
+		s.splitPrefs.scheduleDualRatio(coord.Prefs, coord.DualPaneRatio)
 	}
 }
 
 func renderSinglePane(c *ui.Context, coord *app.Coordinator, tab *app.TabState, pane *app.PaneState, isActive bool, paneIdx int) {
+	pane.BeginFrame()
 	t := c.Theme()
 	pal := Pal(t)
 
-	paneCol := ui.Column(c).Grow(1).FillHeight().Background(t.Background)
+	paneCol := ui.Column(c).Grow(1).MinWidth(0).FillHeight().Background(t.Background)
 	BindFileDropTarget(c, paneCol, pane.Path, coord)
 
 	if tab.IsDual {
@@ -247,11 +325,11 @@ func renderStatusBar(c *ui.Context, coord *app.Coordinator, tab *app.TabState) {
 
 	ui.Row(c).Height(24).Background(pal.Sidebar).Padding(0, 12).AlignItems(ui.Center).Children(func() {
 		if coord.ToastMessage != "" {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).MaxWidth(260).Clip().Children(func() {
 				ui.Icon(c, IcInfo).Size(12, 12).TextColor(t.Accent).Shrink(0)
-				ui.Text(c, coord.ToastMessage).FontSize(11).FontWeight(600).TextColor(t.Accent).SingleLine().Shrink(1).MinWidth(0)
+				ui.Text(c, coord.ToastMessage).FontSize(11).FontWeight(600).TextColor(t.Accent).SingleLine().Shrink(1).MinWidth(0).Tooltip(coord.ToastMessage)
 			})
-			ui.Box(c).Width(12).Height(1)
+			ui.Box(c).Width(12).Height(1).Shrink(0)
 		}
 
 		var statusText string
@@ -287,7 +365,47 @@ func renderStatusBar(c *ui.Context, coord *app.Coordinator, tab *app.TabState) {
 
 		ui.Text(c, statusText).FontSize(11).TextColor(t.TextMuted).Grow(1).SingleLine().Shrink(1).MinWidth(0).Tooltip(statusText)
 
+		if running, label, pct, current := coord.ArchiveTaskSnapshot(); running {
+			renderArchiveProgress(c, coord, label, pct, current)
+		}
+
 		renderStatusControls(c, coord)
+	})
+}
+
+func renderArchiveProgress(c *ui.Context, coord *app.Coordinator, taskLabel string, pct float32, current string) {
+	t := c.Theme()
+	pal := Pal(t)
+	if pct < 0 {
+		pct = 0
+	} else if pct > 100 {
+		pct = 100
+	}
+	const barW = float32(72)
+	fillW := barW * pct / 100
+
+	ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Padding(0, 8).Children(func() {
+		label := taskLabel
+		if current != "" {
+			label = fmt.Sprintf("%s (%s)", label, filepath.Base(current))
+		}
+		ui.Text(c, label).FontSize(10).TextColor(t.Text).MaxWidth(150).SingleLine().Tooltip(label)
+
+		ui.Box(c).Width(barW).Height(6).Radius(3).Background(pal.Line).Children(func() {
+			if fillW > 0 {
+				ui.Box(c).Width(fillW).Height(6).Radius(3).Background(t.Accent)
+			}
+		})
+
+		ui.Text(c, fmt.Sprintf("%.0f%%", pct)).FontSize(10).TextColor(t.TextMuted)
+
+		btnCancel := ui.ButtonBase(c).Padding(1, 6).Radius(3).Background(pal.Line.Alpha(0.7))
+		btnCancel.Children(func() {
+			ui.Text(c, "取消").FontSize(10).TextColor(t.Text)
+		})
+		if btnCancel.Clicked() {
+			coord.CancelArchiveTask()
+		}
 	})
 }
 

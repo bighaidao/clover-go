@@ -28,7 +28,7 @@ func IconButton(c *ui.Context, icon *ui.SVG, tooltip string, disabled bool) ui.E
 	}
 	b.Background(bg)
 	return b.Children(func() {
-		ui.Icon(c, icon).Size(14, 14).TextColor(col)
+		SymbolForSVG(c, icon, 14, col)
 	})
 }
 
@@ -113,7 +113,7 @@ func BreadcrumbBar(c *ui.Context, crumbs []domain.PathCrumb, coord *app.Coordina
 }
 
 func renderBreadcrumbSeparator(c *ui.Context, t *ui.Theme) {
-	ui.Icon(c, IcChevronRight).Size(10, 10).TextColor(t.TextMuted.Alpha(0.5)).Shrink(0)
+	RenderSymbol(c, "chevron.right", IcChevronRight, 10, t.TextMuted.Alpha(0.5)).Shrink(0)
 }
 
 func renderFoldedBreadcrumbButton(c *ui.Context, folded []domain.PathCrumb, t *ui.Theme, onNavigate func(string)) {
@@ -170,7 +170,11 @@ func renderBreadcrumbItem(c *ui.Context, crumb domain.PathCrumb, isLast bool, t 
 	btn.Children(func() {
 		if crumb.IsHome {
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, IcHome).Size(12, 12).TextColor(txtCol).Shrink(0)
+				homeCol := t.Accent
+				if isLast {
+					homeCol = txtCol
+				}
+				RenderSymbol(c, "house", IcHome, 12, homeCol).Shrink(0)
 				ui.Text(c, crumb.Name).FontSize(12).TextColor(txtCol).MaxWidth(maxW).SingleLine().FontWeight(fw)
 			})
 		} else {
@@ -270,6 +274,10 @@ func openItem(coord *app.Coordinator, pane *app.PaneState, item domain.FileInfo)
 		return
 	}
 	if fs.IsArchiveFile(item.Path) && !fs.IsArchiveVirtualPath(item.Path) {
+		if strings.HasSuffix(strings.ToLower(item.Path), ".7z") {
+			coord.Toast("7z 格式暂不支持免解压浏览，请右键选择「解压到当前文件夹」")
+			return
+		}
 		vPath := fs.FormatArchiveVirtualPath(item.Path, "")
 		coord.Tabs.NavigatePane(coord.Tabs.ActiveIndex, pane, vPath)
 		coord.LoadCurrentTab(nil)

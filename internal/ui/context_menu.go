@@ -88,8 +88,8 @@ func contextOpenActions(m *ui.Menu, c *ui.Context, coord *app.Coordinator, pane 
 		}
 	}
 
-	// 3. 压缩包就地免解压浏览
-	if fs.IsArchiveFile(item.Path) && !fs.IsArchiveVirtualPath(item.Path) {
+	// 3. 压缩包就地免解压浏览（.7z 暂不支持 VFS 浏览）
+	if fs.IsArchiveFile(item.Path) && !fs.IsArchiveVirtualPath(item.Path) && !strings.HasSuffix(strings.ToLower(item.Path), ".7z") {
 		if m.Item("浏览压缩包内容 (就地免解压)").Chosen() {
 			vPath := fs.FormatArchiveVirtualPath(item.Path, "")
 			coord.Tabs.NavigatePane(coord.Tabs.ActiveIndex, pane, vPath)
@@ -200,13 +200,21 @@ func contextClipboardActions(m *ui.Menu, coord *app.Coordinator, pane *app.PaneS
 		coord.CopySelected(pane)
 	}
 
-	if strings.EqualFold(filepath.Ext(item.Name), ".zip") {
+	if fs.IsArchiveFile(item.Name) {
 		if m.Item("解压到当前文件夹").Chosen() {
 			coord.ExtractSelected(pane)
 		}
 	} else {
-		if m.Item("压缩为 Zip 归档").Chosen() {
-			coord.CompressSelected(pane)
+		if m.Item("压缩为 Zip (Win 兼容)").Chosen() {
+			coord.CompressSelectedQuick(pane, fs.FormatZip, fs.ModeWinClean)
+		}
+		if _, ok := fs.Has7z(); ok {
+			if m.Item("压缩为 7z").Chosen() {
+				coord.CompressSelectedQuick(pane, fs.Format7z, fs.ModeWinClean)
+			}
+		}
+		if m.Item("高级压缩...").Chosen() {
+			coord.OpenCompressModal(pane)
 		}
 	}
 }

@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -30,7 +29,7 @@ func ToolbarView(c *ui.Context, coord *app.Coordinator, onReload func()) {
 
 			// Settings sits outside the capsule; refresh lives in the view
 			// switcher group, next to the mode buttons it reloads for.
-			btnSettings := IconButton(c, IcSettings, "偏好设置 (⌘,)", false)
+			btnSettings := IconButton(c, IcSettings, "偏好设置 (⌘,)", false).Shrink(0).Tooltip("偏好设置 (⌘,)")
 			if btnSettings.Clicked() {
 				coord.OpenSettings()
 			}
@@ -50,7 +49,7 @@ func renderNavigationControls(c *ui.Context, coord *app.Coordinator, onReload fu
 	tm := coord.Tabs
 	idx := tm.ActiveIndex
 
-	btnBack := IconButton(c, IcChevronLeft, "后退 (⌘[)", !tm.CanGoBack(idx))
+	btnBack := IconButton(c, IcChevronLeft, "后退 (⌘[)", !tm.CanGoBack(idx)).Shrink(0).Tooltip("后退 (⌘[)")
 	if btnBack.Clicked() {
 		tm.GoBack(idx)
 		if onReload != nil {
@@ -58,7 +57,7 @@ func renderNavigationControls(c *ui.Context, coord *app.Coordinator, onReload fu
 		}
 	}
 
-	btnFwd := IconButton(c, IcChevronRight, "前进 (⌘])", !tm.CanGoForward(idx))
+	btnFwd := IconButton(c, IcChevronRight, "前进 (⌘])", !tm.CanGoForward(idx)).Shrink(0).Tooltip("前进 (⌘])")
 	if btnFwd.Clicked() {
 		tm.GoForward(idx)
 		if onReload != nil {
@@ -66,7 +65,7 @@ func renderNavigationControls(c *ui.Context, coord *app.Coordinator, onReload fu
 		}
 	}
 
-	btnUp := IconButton(c, IcChevronUp, "上级目录 (⌘↑)", !tm.CanGoUp(idx))
+	btnUp := IconButton(c, IcChevronUp, "上级目录 (⌘↑)", !tm.CanGoUp(idx)).Shrink(0).Tooltip("上级目录 (⌘↑)")
 	if btnUp.Clicked() {
 		tm.GoUp(idx)
 		if onReload != nil {
@@ -78,10 +77,9 @@ func renderNavigationControls(c *ui.Context, coord *app.Coordinator, onReload fu
 func renderAddressCapsule(c *ui.Context, coord *app.Coordinator, tab *app.TabState, onReload func()) {
 	// Address bar always reflects and edits the ACTIVE pane (dual-pane aware).
 	pane := tab.ActivePane()
-	home, _ := os.UserHomeDir()
-	crumbs := domain.SplitPathCrumbs(pane.Path, home)
+	crumbs := domain.SplitPathCrumbs(pane.Path, userHomeDir())
 
-	capsule := ui.Row(c).Grow(1).Height(30).Padding(0, 8).Radius(6).Background(Pal(c.Theme()).Inset).AlignItems(ui.Center).Gap(6)
+	capsule := ui.Row(c).Grow(1).MinWidth(0).Clip().Height(30).Padding(0, 8).Radius(6).Background(Pal(c.Theme()).Inset).AlignItems(ui.Center).Gap(6)
 
 	if coord.IsEditing {
 		capsule.Children(func() {
@@ -143,7 +141,7 @@ func renderAddressDisplayCapsule(c *ui.Context, coord *app.Coordinator, pane *ap
 	renderViewSwitcher(c, coord, onReload)
 
 	// Embedded New Folder button
-	btnNewFolder := IconButton(c, IcNewFolder, "新建文件夹 (⇧⌘N)", false)
+	btnNewFolder := IconButton(c, IcNewFolder, "新建文件夹 (⇧⌘N)", false).Shrink(0).Tooltip("新建文件夹 (⇧⌘N)")
 	if btnNewFolder.Clicked() {
 		_, _ = coord.CreateNewFolder(pane, "未命名文件夹")
 	}
@@ -154,7 +152,7 @@ func renderAddressDisplayCapsule(c *ui.Context, coord *app.Coordinator, pane *ap
 
 func renderViewSwitcher(c *ui.Context, coord *app.Coordinator, onReload func()) {
 	isList := coord.ViewMode == config.ViewList
-	btnList := IconButton(c, IcList, "列表视图", false)
+	btnList := IconButton(c, IcList, "列表视图", false).Shrink(0).Tooltip("列表视图")
 	if isList {
 		btnList.Background(c.Theme().Text.Alpha(0.12))
 	}
@@ -166,7 +164,7 @@ func renderViewSwitcher(c *ui.Context, coord *app.Coordinator, onReload func()) 
 		coord.Invalidate()
 	}
 
-	btnGrid := IconButton(c, IcGrid, "网格视图", false)
+	btnGrid := IconButton(c, IcGrid, "网格视图", false).Shrink(0).Tooltip("网格视图")
 	if !isList {
 		btnGrid.Background(c.Theme().Text.Alpha(0.12))
 	}
@@ -180,7 +178,7 @@ func renderViewSwitcher(c *ui.Context, coord *app.Coordinator, onReload func()) 
 
 	activeTab := coord.Tabs.ActiveTab()
 	isDual := activeTab != nil && activeTab.IsDual
-	btnDual := IconButton(c, IcSplit, "双栏对等分屏 (⌥⌘D)", false)
+	btnDual := IconButton(c, IcSplit, "双栏对等分屏 (⌥⌘D)", false).Shrink(0).Tooltip("双栏对等分屏 (⌥⌘D)")
 	if isDual {
 		btnDual.Background(c.Theme().Text.Alpha(0.12))
 	}
@@ -188,16 +186,20 @@ func renderViewSwitcher(c *ui.Context, coord *app.Coordinator, onReload func()) 
 		coord.ToggleDualPane()
 	}
 
-	btnPrev := IconButton(c, IcEye, "切换预览栏 (⇧⌘P)", false)
+	prevTip := "显示预览栏 (⇧⌘P / ⌘I)"
 	if coord.ShowPreview {
-		btnPrev.Background(c.Theme().Text.Alpha(0.12))
+		prevTip = "隐藏预览栏 (⇧⌘P / ⌘I)"
+	}
+	btnPrev := IconButton(c, IcEye, prevTip, false).Shrink(0).Tooltip(prevTip)
+	if coord.ShowPreview {
+		btnPrev.Background(c.Theme().Accent.Alpha(0.16)).Border(1, c.Theme().Accent.Alpha(0.35))
 	}
 	if btnPrev.Clicked() {
 		coord.TogglePreview()
 	}
 
 	// 手动刷新：与 ⌘R 同一入口，强制重读当前目录（不受搜索模式影响）。
-	btnReload := IconButton(c, IcRefresh, "刷新当前目录 (⌘R)", false)
+	btnReload := IconButton(c, IcRefresh, "刷新当前目录 (⌘R)", false).Shrink(0).Tooltip("刷新当前目录 (⌘R)")
 	if btnReload.Clicked() && onReload != nil {
 		onReload()
 	}
@@ -256,7 +258,7 @@ func renderBookmarkBar(c *ui.Context, coord *app.Coordinator, onReload func()) {
 	})
 
 	bar.Children(func() {
-		ui.Icon(c, IcBookmark).Size(11, 11).TextColor(t.TextMuted).Shrink(0)
+		RenderSymbol(c, "bookmark", IcBookmark, 11, t.TextMuted).Shrink(0)
 		ui.ScrollHorizontal(c).Grow(1).Shrink(1).MinWidth(0).Gap(6).AlignItems(ui.Center).Scrollbars(false).Children(func() {
 			if len(bData.Bookmarks) == 0 {
 				ui.Text(c, "书签栏：在文件夹上右键可添加至此").FontSize(11).TextColor(t.TextMuted.Alpha(0.6))
@@ -279,7 +281,7 @@ func renderBookmarkItemButton(c *ui.Context, coord *app.Coordinator, bm config.B
 	}
 	btn.Children(func() {
 		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, IcFolder).Size(11, 11).TextColor(t.TextMuted).Shrink(0)
+			RenderFilledSymbol(c, "folder", IcFolder, 12, t.Accent).Shrink(0)
 			name := bm.Name
 			if hasChildren {
 				name += " ▾"

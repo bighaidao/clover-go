@@ -1,61 +1,87 @@
 package ui
 
 import (
+	"path/filepath"
+
 	"github.com/bighaidao/clover-go/internal/app"
 	"github.com/egoist/mygo/ui"
 )
 
-// TabBarView renders the Clover-style multi-tab bar with window dragging and context menus.
+// TabBarView renders the Safari-style floating capsule multi-tab bar (36px total height)
+// with window dragging, smart duplicate-name disambiguation, and context menus.
 func TabBarView(c *ui.Context, coord *app.Coordinator, onTabSelect func(int), onTabClose func(int), onNewTab func()) {
 	t := c.Theme()
 	pal := Pal(t)
 	tm := coord.Tabs
 
-	ui.Row(c).Height(32).Background(pal.Sidebar).AlignItems(ui.End).DragWindow().Children(func() {
-		// Left margin
-		ui.Box(c).Width(8).Height(32).Shrink(0)
+	titleCounts := make(map[string]int, len(tm.Tabs))
+	for _, tab := range tm.Tabs {
+		titleCounts[tab.Title]++
+	}
+	canClose := len(tm.Tabs) > 1
 
-		// 1. Tab Items (with horizontal scroll and shrink protection)
-		ui.ScrollHorizontal(c).Shrink(1).MinWidth(0).AlignItems(ui.End).Scrollbars(false).Children(func() {
-			for i, tab := range tm.Tabs {
-				idx := i
-				tabState := tab
-				isActive := idx == tm.ActiveIndex
+	ui.Column(c).Height(36).Children(func() {
+		ui.Row(c).Grow(1).Padding(3, 8).Background(pal.TabWell).AlignItems(ui.Center).DragWindow().Children(func() {
+			// 1. Tab Items (with horizontal scroll and shrink protection)
+			ui.ScrollHorizontal(c).Shrink(1).MinWidth(0).AlignItems(ui.Center).Gap(2).Scrollbars(false).Children(func() {
+				var prevHidden bool
+				for i, tab := range tm.Tabs {
+					idx := i
+					tabState := tab
+					isActive := idx == tm.ActiveIndex
 
-				renderTab(c, coord, tabState, idx, isActive, func() {
-					if onTabSelect != nil {
-						onTabSelect(idx)
+					var pendingDiv ui.Element
+					if i > 0 {
+						pendingDiv = ui.Box(c).Width(1).Height(14).Shrink(0)
 					}
-				}, func() {
-					if onTabClose != nil {
-						onTabClose(idx)
+
+					showDisambig := titleCounts[tabState.Title] > 1
+					currHidden := renderTab(c, coord, tabState, idx, isActive, canClose, showDisambig, func() {
+						if onTabSelect != nil {
+							onTabSelect(idx)
+						}
+					}, func() {
+						if onTabClose != nil {
+							onTabClose(idx)
+						}
+					})
+
+					if i > 0 && !prevHidden && !currHidden {
+						pendingDiv.Background(pal.Line)
 					}
-				})
+					prevHidden = currHidden
+				}
+			})
+
+			// 6px spacing before New Tab button (+)
+			ui.Box(c).Width(6).Height(1).Shrink(0)
+
+			// 2. New Tab Button (+, 26x26 circular capsule)
+			btnNew := ui.ButtonBase(c).Label("新建标签 (⌘T)").Size(26, 26).Radius(13).AlignItems(ui.Center).Justify(ui.Center).Shrink(0)
+			if btnNew.Hovered() {
+				btnNew.Background(pal.Hover)
 			}
+			btnNew.Children(func() {
+				RenderSymbol(c, "plus", IcPlus, 12, t.TextMuted)
+			})
+			if btnNew.Clicked() && onNewTab != nil {
+				onNewTab()
+			}
+
+			// 3. Fill remaining space as window drag area
+			ui.Box(c).Grow(1).Height(28).DragWindow()
 		})
 
-		// 2. New Tab Button (+)
-		btnNew := ui.ButtonBase(c).Label("新建标签 (⌘T)").Padding(6).Radius(5).AlignItems(ui.Center).Shrink(0)
-		if btnNew.Hovered() {
-			btnNew.Background(t.Text.Alpha(0.08))
-		}
-		btnNew.Children(func() {
-			ui.Icon(c, IcPlus).Size(12, 12).TextColor(t.TextMuted)
-		})
-		if btnNew.Clicked() && onNewTab != nil {
-			onNewTab()
-		}
-
-		// 3. Fill remaining space as window drag area
-		ui.Box(c).Grow(1).Height(32).DragWindow()
+		// Crisp 1px bottom divider separating tab well from toolbar
+		ui.Box(c).Height(1).Background(pal.Line)
 	})
 }
 
-func renderTab(c *ui.Context, coord *app.Coordinator, tab *app.TabState, idx int, isActive bool, onSelect, onClose func()) {
+func renderTab(c *ui.Context, coord *app.Coordinator, tab *app.TabState, idx int, isActive, canClose, showDisambig bool, onSelect, onClose func()) bool {
 	t := c.Theme()
 	pal := Pal(t)
 
-	btn := ui.ButtonBase(c).Radius(6, 6, 0, 0).AlignItems(ui.Center).MinHeight(32).Shrink(0)
+	btn := ui.ButtonBase(c).Height(28).Radius(7).AlignItems(ui.Center).Shrink(0)
 	if tab.IsPinned {
 		btn.Tooltip(tab.Title + "\n" + tab.ActivePane().Path)
 	} else {
@@ -63,6 +89,7 @@ func renderTab(c *ui.Context, coord *app.Coordinator, tab *app.TabState, idx int
 	}
 	isOver := BindFileDropTarget(c, btn, tab.ActivePane().Path, coord)
 
+	isHovered := btn.Hovered()
 	bg := ui.Transparent
 	txtCol := t.TextMuted
 	if isOver {
@@ -70,9 +97,10 @@ func renderTab(c *ui.Context, coord *app.Coordinator, tab *app.TabState, idx int
 		bg = pal.Hover
 		txtCol = t.Accent
 	} else if isActive {
-		bg = t.Surface // Seamless page connection to toolbar/content
+		bg = pal.TabActiveBg
 		txtCol = t.Text
-	} else if btn.Hovered() {
+		btn.Border(1, pal.TabActiveBorder).Shadow(0, 1, 3, 0, pal.TabActiveShadow)
+	} else if isHovered {
 		bg = pal.Hover
 		txtCol = t.Text
 	}
@@ -81,11 +109,12 @@ func renderTab(c *ui.Context, coord *app.Coordinator, tab *app.TabState, idx int
 	bindTabContextMenu(btn, coord, idx, tab, onClose)
 
 	if tab.IsPinned {
-		renderPinnedTab(c, btn, txtCol, onSelect)
-		return
+		renderPinnedTab(c, btn, isActive, onSelect)
+		return isActive || isHovered || isOver
 	}
 
-	renderNormalTab(c, btn, tab, isActive, txtCol, onSelect, onClose)
+	renderNormalTab(c, btn, tab, isActive, isHovered, canClose, showDisambig, txtCol, onSelect, onClose)
+	return isActive || isHovered || isOver
 }
 
 func bindTabContextMenu(btn ui.Element, coord *app.Coordinator, idx int, tab *app.TabState, onClose func()) {
@@ -127,43 +156,63 @@ func bindTabContextMenu(btn ui.Element, coord *app.Coordinator, idx int, tab *ap
 	})
 }
 
-func renderPinnedTab(c *ui.Context, btn ui.Element, txtCol ui.Color, onSelect func()) {
-	btn.Padding(6, 10).Children(func() {
-		ui.Icon(c, IcFolder).Size(14, 14).TextColor(txtCol).Shrink(0)
+func renderPinnedTab(c *ui.Context, btn ui.Element, isActive bool, onSelect func()) {
+	t := c.Theme()
+	folderCol := t.TextMuted
+	if isActive {
+		folderCol = t.Accent
+	}
+	btn.Padding(0, 10).Children(func() {
+		RenderFilledSymbol(c, "folder", IcFolder, 13, folderCol).Shrink(0)
 	})
 	if btn.Clicked() && onSelect != nil {
 		onSelect()
 	}
 }
 
-func renderNormalTab(c *ui.Context, btn ui.Element, tab *app.TabState, isActive bool, txtCol ui.Color, onSelect, onClose func()) {
+func renderNormalTab(c *ui.Context, btn ui.Element, tab *app.TabState, isActive, isHovered, canClose, showDisambig bool, txtCol ui.Color, onSelect, onClose func()) {
 	t := c.Theme()
-	btn.Padding(6, 12).Gap(8).Children(func() {
-		ui.Icon(c, IcFolder).Size(13, 13).TextColor(txtCol).Shrink(0)
+	folderCol := t.TextMuted
+	if isActive {
+		folderCol = t.Accent
+	}
+	fw := 400
+	if isActive {
+		fw = 500
+	}
 
-		ui.Column(c).Gap(1).Children(func() {
-			ui.Text(c, tab.Title).FontSize(12).FontWeight(func() int {
-				if isActive {
-					return 500
-				}
-				return 400
-			}()).TextColor(txtCol).MaxWidth(160).SingleLine().Shrink(1).MinWidth(0)
+	var parentDisambig string
+	if showDisambig {
+		parent := filepath.Base(filepath.Dir(tab.ActivePane().Path))
+		if parent != "" && parent != "." && parent != "/" && parent != tab.Title {
+			parentDisambig = " · " + parent
+		}
+	}
 
-			if tab.Subtitle != "" {
-				ui.Text(c, tab.Subtitle).FontSize(9).TextColor(t.TextMuted).MaxWidth(160).SingleLine().Shrink(1).MinWidth(0)
+	btn.Padding(0, 10).Gap(6).Children(func() {
+		RenderFilledSymbol(c, "folder", IcFolder, 13, folderCol).Shrink(0)
+
+		ui.Row(c).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+			ui.Text(c, tab.Title).FontSize(12).FontWeight(fw).TextColor(txtCol).MaxWidth(150).SingleLine().Shrink(1).MinWidth(0)
+			if parentDisambig != "" {
+				ui.Text(c, parentDisambig).FontSize(11).TextColor(t.TextMuted.Alpha(0.75)).MaxWidth(90).SingleLine().Shrink(1).MinWidth(0)
 			}
 		})
 
-		// Close Tab Button (x)
-		btnClose := ui.ButtonBase(c).Label("关闭标签").Padding(2).Radius(3).AlignItems(ui.Center).Shrink(0)
-		if btnClose.Hovered() {
-			btnClose.Background(t.Text.Alpha(0.12))
-		}
-		btnClose.Children(func() {
-			ui.Icon(c, IcClose).Size(10, 10).TextColor(t.TextMuted).Shrink(0)
-		})
-		if btnClose.Clicked() && onClose != nil {
-			onClose()
+		// Close Tab Button (x): shown on active tab (muted) or hovered inactive tab when >1 tabs exist
+		if canClose && (isActive || isHovered) {
+			btnClose := ui.ButtonBase(c).Label("关闭标签").Size(16, 16).Radius(8).AlignItems(ui.Center).Justify(ui.Center).Shrink(0)
+			closeCol := t.TextMuted.Alpha(0.75)
+			if btnClose.Hovered() {
+				btnClose.Background(t.Text.Alpha(0.10))
+				closeCol = t.Text
+			}
+			btnClose.Children(func() {
+				RenderSymbol(c, "xmark", IcClose, 9, closeCol).Shrink(0)
+			})
+			if btnClose.Clicked() && onClose != nil {
+				onClose()
+			}
 		}
 	})
 

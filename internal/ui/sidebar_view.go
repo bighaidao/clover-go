@@ -14,9 +14,10 @@ import (
 )
 
 type sidebarItem struct {
-	Name string
-	Path string
-	Icon *ui.SVG
+	Name   string
+	Path   string
+	Symbol string
+	Icon   *ui.SVG
 }
 
 var (
@@ -46,8 +47,8 @@ func SidebarView(c *ui.Context, coord *app.Coordinator, onNavigate func(string))
 		currentPath = activeTab.ActivePane().Path
 	}
 
-	ui.Scroll(c).FillHeight().FillWidth().Background(pal.Sidebar).Padding(12, 8).Children(func() {
-		ui.Column(c).Gap(14).Children(func() {
+	ui.Scroll(c).FillHeight().FillWidth().Background(pal.Sidebar).Padding(10, 8).Children(func() {
+		ui.Column(c).Gap(10).Children(func() {
 			// 1. Common Places Group (常用位置)
 			renderSidebarSection(c, coord, "常用位置", getCommonPlaces(), currentPath, onNavigate)
 
@@ -81,9 +82,13 @@ func renderBookmarksSection(c *ui.Context, coord *app.Coordinator, currentPath s
 	}
 
 	secCol.Children(func() {
-		btnHeader := ui.ButtonBase(c).FillWidth().Justify(ui.Start).Padding(2, 6).Radius(4).AlignItems(ui.Center).Sticky().Top(0).Background(Pal(t).Sidebar).ZIndex(1)
+		btnHeader := ui.ButtonBase(c).FillWidth().Justify(ui.Start).Padding(2, 6).Radius(4).AlignItems(ui.Center)
 		btnHeader.Children(func() {
-			ui.Text(c, "收藏 "+arrow).FontSize(11).FontWeight(600).TextColor(t.TextMuted.Alpha(0.7))
+			label := "收藏"
+			if btnHeader.Hovered() {
+				label += " " + arrow
+			}
+			ui.Text(c, label).FontSize(11).FontWeight(600).TextColor(t.TextMuted.Alpha(0.82))
 		})
 		if btnHeader.Clicked() {
 			toggleSidebarFold("收藏")
@@ -126,9 +131,10 @@ func renderBookmarkItem(c *ui.Context, coord *app.Coordinator, it config.Bookmar
 	t := c.Theme()
 	isSelected := domain.NormalizePath(currentPath) == domain.NormalizePath(it.Path)
 
-	btn := ui.ButtonBase(c).FillWidth().Justify(ui.Start).Padding(5, 8).Radius(6).Gap(8).AlignItems(ui.Center).Tooltip(it.Name + "\n" + it.Path)
+	btn := ui.ButtonBase(c).FillWidth().Justify(ui.Start).Padding(4, 8).Radius(6).Gap(8).AlignItems(ui.Center).Tooltip(it.Name + "\n" + it.Path)
 	isOver := BindFileDropTarget(c, btn, it.Path, coord)
 
+	iconCol := t.Accent
 	txtCol := t.Text
 	if isOver {
 		btn.Border(1.5, t.Accent).Background(Pal(t).Hover)
@@ -141,7 +147,7 @@ func renderBookmarkItem(c *ui.Context, coord *app.Coordinator, it config.Bookmar
 	}
 
 	btn.Children(func() {
-		ui.Icon(c, IcFolder).Size(14, 14).TextColor(txtCol).Shrink(0)
+		RenderSymbol(c, "folder", IcFolder, 14, iconCol).Shrink(0)
 		ui.Text(c, it.Name).FontSize(12).TextColor(txtCol).FontWeight(func() int {
 			if isSelected {
 				return 500
@@ -181,9 +187,13 @@ func renderSidebarSection(c *ui.Context, coord *app.Coordinator, header string, 
 	}
 
 	ui.Column(c).Gap(2).Children(func() {
-		btnHeader := ui.ButtonBase(c).FillWidth().Justify(ui.Start).Padding(2, 6).Radius(4).AlignItems(ui.Center).Sticky().Top(0).Background(Pal(t).Sidebar).ZIndex(1)
+		btnHeader := ui.ButtonBase(c).FillWidth().Justify(ui.Start).Padding(2, 6).Radius(4).AlignItems(ui.Center)
 		btnHeader.Children(func() {
-			ui.Text(c, header+" "+arrow).FontSize(11).FontWeight(600).TextColor(t.TextMuted.Alpha(0.7))
+			label := header
+			if btnHeader.Hovered() {
+				label += " " + arrow
+			}
+			ui.Text(c, label).FontSize(11).FontWeight(600).TextColor(t.TextMuted.Alpha(0.82))
 		})
 		if btnHeader.Clicked() {
 			toggleSidebarFold(header)
@@ -203,9 +213,10 @@ func renderSidebarItem(c *ui.Context, coord *app.Coordinator, it sidebarItem, cu
 	t := c.Theme()
 	isSelected := domain.NormalizePath(currentPath) == domain.NormalizePath(it.Path)
 
-	btn := ui.ButtonBase(c).FillWidth().Justify(ui.Start).Padding(5, 8).Radius(6).Gap(8).AlignItems(ui.Center).Tooltip(it.Name + "\n" + it.Path)
+	btn := ui.ButtonBase(c).FillWidth().Justify(ui.Start).Padding(4, 8).Radius(6).Gap(8).AlignItems(ui.Center).Tooltip(it.Name + "\n" + it.Path)
 	isOver := BindFileDropTarget(c, btn, it.Path, coord)
 
+	iconCol := t.Accent
 	txtCol := t.Text
 	if isOver {
 		btn.Border(1.5, t.Accent).Background(Pal(t).Hover)
@@ -218,8 +229,8 @@ func renderSidebarItem(c *ui.Context, coord *app.Coordinator, it sidebarItem, cu
 	}
 
 	btn.Children(func() {
-		if it.Icon != nil {
-			ui.Icon(c, it.Icon).Size(14, 14).TextColor(txtCol).Shrink(0)
+		if it.Symbol != "" || it.Icon != nil {
+			RenderSymbol(c, it.Symbol, it.Icon, 14, iconCol).Shrink(0)
 		}
 		ui.Text(c, it.Name).FontSize(12).TextColor(txtCol).FontWeight(func() int {
 			if isSelected {
@@ -249,16 +260,16 @@ func renderWorkspacesSection(c *ui.Context, coord *app.Coordinator) {
 	}
 
 	ui.Column(c).Gap(2).Children(func() {
-		ui.Text(c, "常用工作区").FontSize(11).FontWeight(600).TextColor(t.TextMuted.Alpha(0.7)).Padding(2, 6).Sticky().Top(0).Background(Pal(t).Sidebar).ZIndex(1)
+		ui.Text(c, "常用工作区").FontSize(11).FontWeight(600).TextColor(t.TextMuted.Alpha(0.82)).Padding(2, 6)
 
 		for _, w := range wsData.Workspaces {
 			ws := w
-			btn := ui.ButtonBase(c).FillWidth().Justify(ui.Start).Padding(5, 8).Radius(6).Gap(8).AlignItems(ui.Center).Tooltip(ws.Name)
+			btn := ui.ButtonBase(c).FillWidth().Justify(ui.Start).Padding(4, 8).Radius(6).Gap(8).AlignItems(ui.Center).Tooltip(ws.Name)
 			if btn.Hovered() {
 				btn.Background(Pal(t).Hover)
 			}
 			btn.Children(func() {
-				ui.Icon(c, IcFolder).Size(14, 14).TextColor(t.TextMuted).Shrink(0)
+				RenderSymbol(c, "folder", IcFolder, 14, t.Accent).Shrink(0)
 				ui.Text(c, ws.Name).FontSize(12).TextColor(t.Text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 			})
 			if btn.Clicked() {
@@ -285,7 +296,7 @@ func renderColorTagsSection(c *ui.Context, coord *app.Coordinator) {
 	}
 
 	ui.Column(c).Gap(2).Children(func() {
-		ui.Text(c, "标签筛选").FontSize(11).FontWeight(600).TextColor(t.TextMuted.Alpha(0.7)).Padding(2, 6).Sticky().Top(0).Background(Pal(t).Sidebar).ZIndex(1)
+		ui.Text(c, "标签筛选").FontSize(11).FontWeight(600).TextColor(t.TextMuted.Alpha(0.82)).Padding(2, 6)
 
 		for _, tg := range tags {
 			tagCopy := tg
@@ -321,10 +332,10 @@ func renderColorTagsSection(c *ui.Context, coord *app.Coordinator) {
 func getCommonPlaces() []sidebarItem {
 	home, _ := os.UserHomeDir()
 	return []sidebarItem{
-		{Name: "个人", Path: home, Icon: IcHome},
-		{Name: "桌面", Path: filepath.Join(home, "Desktop"), Icon: IcDesktop},
-		{Name: "文稿", Path: filepath.Join(home, "Documents"), Icon: IcDocument},
-		{Name: "下载", Path: filepath.Join(home, "Downloads"), Icon: IcDownload},
-		{Name: "应用程序", Path: "/Applications", Icon: IcApp},
+		{Name: "个人", Path: home, Symbol: "house", Icon: IcHome},
+		{Name: "桌面", Path: filepath.Join(home, "Desktop"), Symbol: "menubar.dock.rectangle", Icon: IcDesktop},
+		{Name: "文稿", Path: filepath.Join(home, "Documents"), Symbol: "doc.text", Icon: IcDocument},
+		{Name: "下载", Path: filepath.Join(home, "Downloads"), Symbol: "arrow.down.circle", Icon: IcDownload},
+		{Name: "应用程序", Path: "/Applications", Symbol: "app.badge", Icon: IcApp},
 	}
 }

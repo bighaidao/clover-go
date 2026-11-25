@@ -21,6 +21,7 @@ var SupportedArchiveExtensions = []string{
 	".tar.gz",
 	".tgz",
 	".tar",
+	".7z",
 }
 
 // IsArchiveFile reports whether path points to a supported archive file.

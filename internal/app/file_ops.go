@@ -2,7 +2,6 @@ package app
 
 import (
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -92,6 +91,10 @@ func (c *Coordinator) Paste(pane *PaneState) {
 	if pane == nil {
 		return
 	}
+	if fs.IsArchiveVirtualPath(pane.Path) {
+		c.Toast("压缩包内为只读预览，不支持粘贴")
+		return
+	}
 	paths := c.Clipboard.Paths
 	if len(paths) == 0 && c.ReadSysClipboard != nil {
 		if sysFiles, err := c.ReadSysClipboard(); err == nil && len(sysFiles) > 0 {
@@ -106,15 +109,18 @@ func (c *Coordinator) Paste(pane *PaneState) {
 	dstDir := pane.Path
 
 	go func() {
+		movedCount := 0
 		for _, src := range paths {
 			if isCut {
-				_, _ = fs.MoveItem(src, dstDir, fs.PolicyKeepBoth)
+				if _, err := fs.MoveItem(src, dstDir, fs.PolicyKeepBoth); err == nil {
+					movedCount++
+				}
 			} else {
 				_, _ = fs.CopyItem(src, dstDir, fs.PolicyKeepBoth)
 			}
 		}
 		c.runOnMain(func() {
-			if isCut {
+			if isCut && movedCount > 0 {
 				c.Clipboard = InternalClipboard{}
 			}
 			c.LoadCurrentTab(nil)
@@ -152,55 +158,61 @@ func (c *Coordinator) TrashSelected(pane *PaneState) {
 	c.LoadCurrentTab(nil)
 }
 
-// CompressSelected compresses selected items into a single .zip using macOS
-// ditto. Multi-selection must go through one CreateZipMulti call: ditto
-// overwrites an existing archive, so per-item calls into the same target
-// would silently keep only the last entry.
+// CompressSelected compresses selected items into a single Windows-compatible .zip.
 func (c *Coordinator) CompressSelected(pane *PaneState) {
+	c.CompressSelectedQuick(pane, fs.FormatZip, fs.ModeWinClean)
+}
+
+// CompressSelectedQuick compresses selected items using the specified format and compatibility mode.
+func (c *Coordinator) CompressSelectedQuick(pane *PaneState, format fs.ArchiveFormat, mode fs.CompressMode) {
+	if pane == nil {
+		return
+	}
 	items := c.SelectedItems(pane)
 	if len(items) == 0 {
 		return
 	}
-	dstDir := pane.Path
-
-	var zipName string
-	if len(items) == 1 {
-		zipName = items[0].Name + ".zip"
-	} else {
-		zipName = "归档.zip"
+	if format == fs.Format7z {
+		if _, ok := fs.Has7z(); !ok {
+			c.Toast("未检测到 7zz/7z 工具，无法压缩为 7z")
+			return
+		}
 	}
-	targetZip := fs.NextAvailableName(filepath.Join(dstDir, zipName))
+	targetName := defaultArchiveName(items, pane.Path, format)
+	targetPath := fs.NextAvailableName(filepath.Join(pane.Path, targetName))
 
 	paths := make([]string, len(items))
 	for i, it := range items {
 		paths[i] = it.Path
 	}
 
-	go func() {
-		if err := fs.CreateZipMulti(paths, targetZip); err != nil {
-			log.Printf("压缩失败 %v: %v", paths, err)
-		}
-		c.runOnMain(func() {
-			c.LoadCurrentTab(nil)
-		})
-	}()
+	c.runCompress(paths, targetPath, fs.CompressOptions{
+		Format:     format,
+		Mode:       mode,
+		Level:      fs.LevelNormal,
+		KeepTopDir: true,
+	})
 }
 
-// ExtractSelected extracts selected zip archives into the pane's directory.
+// ExtractSelected extracts selected archives into the pane's directory.
 func (c *Coordinator) ExtractSelected(pane *PaneState) {
+	if pane == nil {
+		return
+	}
 	items := c.SelectedItems(pane)
 	if len(items) == 0 {
 		return
 	}
-	dstDir := pane.Path
-	go func() {
-		for _, it := range items {
-			if fs.IsArchiveFile(it.Name) {
-				_ = fs.ExtractArchive(it.Path, dstDir)
-			}
+	var archives []string
+	for _, it := range items {
+		if fs.IsArchiveFile(it.Name) {
+			archives = append(archives, it.Path)
 		}
-		c.runOnMain(func() { c.LoadCurrentTab(nil) })
-	}()
+	}
+	if len(archives) == 0 {
+		return
+	}
+	c.runExtract(archives, pane.Path, nil)
 }
 
 // ExtractVirtualSelected extracts selected items from an archive into the parent folder on disk.
@@ -214,11 +226,27 @@ func (c *Coordinator) ExtractVirtualSelected(pane *PaneState) {
 	}
 	destDir := filepath.Dir(archivePath)
 	items := c.SelectedItems(pane)
+	if len(items) == 0 {
+		return
+	}
 	go func() {
+		var firstErr error
+		extracted := 0
 		for _, it := range items {
-			_ = fs.ExtractVirtualItem(it.Path, destDir)
+			if err := fs.ExtractVirtualItem(it.Path, destDir); err != nil {
+				firstErr = err
+				break
+			}
+			extracted++
 		}
-		c.runOnMain(func() { c.LoadCurrentTab(nil) })
+		c.runOnMain(func() {
+			if firstErr != nil {
+				c.Toast(fmt.Sprintf("提取失败: %v", firstErr))
+			} else if extracted > 0 {
+				c.Toast(fmt.Sprintf("已提取 %d 个项目到 %s", extracted, filepath.Base(destDir)))
+			}
+			c.LoadCurrentTab(nil)
+		})
 	}()
 }
 
@@ -232,13 +260,9 @@ func (c *Coordinator) ExtractEntireArchive(pane *PaneState) {
 		return
 	}
 	destDir := filepath.Dir(archivePath)
-	go func() {
-		_ = fs.ExtractArchive(archivePath, destDir)
-		c.runOnMain(func() {
-			pane.Navigate(destDir)
-			c.LoadCurrentTab(nil)
-		})
-	}()
+	c.runExtract([]string{archivePath}, destDir, func() {
+		pane.Navigate(destDir)
+	})
 }
 
 // CreateNewFolder creates a new folder under the pane's directory and refreshes.
@@ -268,6 +292,7 @@ func (c *Coordinator) CreateNewFolder(pane *PaneState, name string) (string, err
 		pane.Chosen.Clear()
 		pane.Chosen.Add(target)
 		pane.SelectedIdx = idx
+		pane.TableState.Choose(idx)
 		// 已在同一行重命名时保留用户已输入的草稿，不重复重置。
 		if c.RenamingPane != pane || c.RenamingIdx != idx {
 			c.StartRename(pane, idx)
@@ -330,6 +355,7 @@ func (c *Coordinator) CommitRename(pane *PaneState) (string, error) {
 		pane.Chosen.Clear()
 		pane.Chosen.Add(newPath)
 		pane.SelectedIdx = idx
+		pane.TableState.Choose(idx)
 		c.Invalidate()
 	})
 	return newPath, nil

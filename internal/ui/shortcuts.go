@@ -55,6 +55,8 @@ func (s *AppState) handleTabShortcuts(c *ui.Context, coord *app.Coordinator, act
 			coord.CloseFinderImport()
 		} else if coord.ShowWorkspacesModal {
 			coord.ShowWorkspacesModal = false
+		} else if coord.ShowCompressModal {
+			coord.CloseCompressModal()
 		} else {
 			coord.IsEditing = false
 			coord.CancelRename()
