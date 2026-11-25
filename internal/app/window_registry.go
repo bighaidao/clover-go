@@ -2,9 +2,11 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 
 	"github.com/egoist/mygo"
 )
@@ -34,6 +36,13 @@ type WindowRegistry struct {
 	windows     map[string]*WindowHandle
 	sessionPath string
 	onSpawn     func(tab *TabState, pos *mygo.Point)
+	quitting    bool
+	detachedSeq atomic.Uint64
+}
+
+// NextDetachedID returns a unique identifier for a newly detached window.
+func (r *WindowRegistry) NextDetachedID() string {
+	return fmt.Sprintf("detached-%d", r.detachedSeq.Add(1))
 }
 
 // NewWindowRegistry creates a new window registry.
@@ -56,16 +65,40 @@ func (r *WindowRegistry) Register(id string, win *mygo.Window, coord *Coordinato
 	}
 }
 
-// Unregister removes a window and saves session if none remain.
+// SaveSessionBeforeQuit snapshots all currently open windows before quit tears
+// them down and marks the registry as quitting so subsequent Unregister calls
+// do not overwrite the full multi-window snapshot.
+// If 0 windows are currently open (the last window was already closed and saved
+// by Unregister), it skips SaveSession so session.json is not overwritten with
+// an empty Windows slice.
+func (r *WindowRegistry) SaveSessionBeforeQuit() error {
+	r.mu.Lock()
+	r.quitting = true
+	empty := len(r.windows) == 0
+	r.mu.Unlock()
+	if empty {
+		return nil
+	}
+	return r.SaveSession()
+}
+
+// Unregister removes a window. When the last open window closes outside an app
+// quit, it saves the session BEFORE deleting the window so session.json does
+// not record an empty Windows slice.
 func (r *WindowRegistry) Unregister(id string) {
 	r.mu.Lock()
-	delete(r.windows, id)
-	count := len(r.windows)
+	_, exists := r.windows[id]
+	isLast := exists && len(r.windows) == 1
+	quitting := r.quitting
 	r.mu.Unlock()
 
-	if count == 0 {
+	if isLast && !quitting {
 		_ = r.SaveSession()
 	}
+
+	r.mu.Lock()
+	delete(r.windows, id)
+	r.mu.Unlock()
 }
 
 // Count returns the number of active windows.

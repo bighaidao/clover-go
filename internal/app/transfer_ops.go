@@ -283,6 +283,7 @@ func (c *Coordinator) SelectAll(pane *PaneState) {
 		pane.Chosen.Add(it.Path)
 	}
 	pane.SelectedIdx = 0
+	pane.TableState.Choose(0)
 	c.Invalidate()
 }
 

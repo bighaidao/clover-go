@@ -8,6 +8,7 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	"image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +17,13 @@ import (
 	"github.com/egoist/mygo"
 	xdraw "golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
+)
+
+const (
+	// maxDecodeFileSize caps the raw file size before pure-Go image decoding (50 MB).
+	maxDecodeFileSize = 50 << 20
+	// maxDecodePixels caps total image pixels before full-res decode (64 MP ≈ 256 MB RGBA).
+	maxDecodePixels = 64_000_000
 )
 
 // GenerateIconBytes extracts or generates a PNG thumbnail/icon of requested pixel size.
@@ -72,6 +80,28 @@ func generateImageThumb(path string, maxPx int) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > maxDecodeFileSize {
+		return nil, fmt.Errorf("image file too large: %d bytes (max %d)", info.Size(), maxDecodeFileSize)
+	}
+
+	cfg, _, err := image.DecodeConfig(f)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 {
+		return nil, fmt.Errorf("invalid image bounds: %dx%d", cfg.Width, cfg.Height)
+	}
+	if pixels := int64(cfg.Width) * int64(cfg.Height); pixels > maxDecodePixels {
+		return nil, fmt.Errorf("image dimensions too large: %dx%d (%d pixels, max %d)", cfg.Width, cfg.Height, pixels, maxDecodePixels)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
 
 	srcImg, _, err := image.Decode(f)
 	if err != nil {

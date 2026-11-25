@@ -81,8 +81,8 @@ func TestPrefsManager_BackwardCompatibility(t *testing.T) {
 	if p.DualPaneRatio != 50 {
 		t.Errorf("expected default DualPaneRatio 50, got %v", p.DualPaneRatio)
 	}
-	if p.PreviewWidth != 250 {
-		t.Errorf("expected default PreviewWidth 250, got %v", p.PreviewWidth)
+	if p.PreviewWidth != 260 {
+		t.Errorf("expected default PreviewWidth 260, got %v", p.PreviewWidth)
 	}
 	if p.DragAction != "move" {
 		t.Errorf("expected default DragAction 'move', got %s", p.DragAction)

@@ -13,6 +13,7 @@ import (
 const (
 	defaultTTL     = 30 * time.Second
 	maxCachedItems = 50000
+	maxCachedRoots = 8
 )
 
 type cacheEntry struct {
@@ -87,6 +88,24 @@ func (e *Engine) getOrBuildIndex(ctx context.Context, root string) ([]domain.Fil
 	}
 
 	e.mu.Lock()
+	if _, exists := e.cache[root]; !exists {
+		for len(e.cache) >= maxCachedRoots {
+			var oldestKey string
+			var oldestTime time.Time
+			first := true
+			for k, v := range e.cache {
+				if first || v.indexedAt.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = v.indexedAt
+					first = false
+				}
+			}
+			if oldestKey == "" {
+				break
+			}
+			delete(e.cache, oldestKey)
+		}
+	}
 	e.cache[root] = cacheEntry{
 		items:     items,
 		indexedAt: time.Now(),

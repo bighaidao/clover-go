@@ -45,16 +45,20 @@ func (c *Coordinator) SetActivePaneExplicit(tab *TabState, index int) {
 	}
 }
 
-// LoadPane asynchronously fetches directory entries for a specific pane.
+// LoadPane asynchronously fetches, sorts, and filters directory entries for a specific pane off the main UI thread.
 func (c *Coordinator) LoadPane(pane *PaneState, onDone func()) {
 	if pane == nil {
 		return
 	}
+	c.cancelPaneSearch(pane)
 	pane.IsSearchMode = false
 	pane.LoadGen++
 	gen := pane.LoadGen
 	pane.IsLoading = true
 	path := pane.Path
+	sortOpt := pane.Sort
+	filterQuery := pane.FilterQuery
+	filterTag := c.FilterTag
 	showHidden := c.Prefs.Get().ShowHidden
 
 	go func() {
@@ -68,8 +72,14 @@ func (c *Coordinator) LoadPane(pane *PaneState, onDone func()) {
 			freeBytes = free
 		}
 
+		var displayEntries []domain.FileInfo
+		if err == nil {
+			domain.SortFiles(entries, sortOpt)
+			displayEntries = filterEntries(entries, filterQuery, filterTag)
+		}
+
 		c.runOnMain(func() {
-			if gen != pane.LoadGen {
+			if c.closed.Load() || gen != pane.LoadGen || pane.Path != path {
 				return
 			}
 			pane.IsLoading = false
@@ -86,10 +96,16 @@ func (c *Coordinator) LoadPane(pane *PaneState, onDone func()) {
 			}
 			pane.LoadErr = ""
 
-			domain.SortFiles(entries, pane.Sort)
 			pane.Entries = entries
 			pane.TableState.HoldPlace()
-			c.ApplyPaneFilter(pane)
+			if pane.Sort != sortOpt {
+				domain.SortFiles(pane.Entries, pane.Sort)
+				c.ApplyPaneFilter(pane)
+			} else if pane.FilterQuery != filterQuery || c.FilterTag != filterTag {
+				c.ApplyPaneFilter(pane)
+			} else {
+				pane.DisplayEntries = displayEntries
+			}
 
 			if onDone != nil {
 				onDone()
@@ -105,8 +121,12 @@ func (c *Coordinator) ApplyPaneFilter(pane *PaneState) {
 		return
 	}
 	pane.TableState.HoldPlace()
-	query := strings.TrimSpace(pane.FilterQuery)
-	filtered := pane.Entries
+	pane.DisplayEntries = filterEntries(pane.Entries, pane.FilterQuery, c.FilterTag)
+}
+
+func filterEntries(entries []domain.FileInfo, filterQuery string, filterTag int) []domain.FileInfo {
+	query := strings.TrimSpace(filterQuery)
+	filtered := entries
 
 	if query != "" {
 		var qFiltered []domain.FileInfo
@@ -118,15 +138,15 @@ func (c *Coordinator) ApplyPaneFilter(pane *PaneState) {
 		filtered = qFiltered
 	}
 
-	if c.FilterTag > 0 {
+	if filterTag > 0 {
 		var tFiltered []domain.FileInfo
 		for _, item := range filtered {
-			if macos.ColorIndexFromTags(item.ColorTags) == c.FilterTag {
+			if macos.ColorIndexFromTags(item.ColorTags) == filterTag {
 				tFiltered = append(tFiltered, item)
 			}
 		}
 		filtered = tFiltered
 	}
 
-	pane.DisplayEntries = filtered
+	return filtered
 }

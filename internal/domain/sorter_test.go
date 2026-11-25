@@ -14,12 +14,26 @@ func TestNaturalCompare(t *testing.T) {
 		{"file1", "file2", -1},
 		{"file2", "file10", -1},
 		{"file02", "file10", -1},
+		{"file02", "file2", 0},
+		{"file000", "file0", 0},
 		{"file10", "file2", 1},
 		{"item", "item", 0},
 		{"A", "a", 0},
 		{"a", "b", -1},
 		{"b", "a", 1},
 		{"version-1.9", "version-1.10", -1},
+		{"", "", 0},
+		{"", "a", -1},
+		{"a", "", 1},
+		{"abc", "abcd", -1},
+		{"abcd", "abc", 1},
+		{"第2章", "第10章", -1},
+		{"第10章", "第2章", 1},
+		{"文档A_1", "文档a_1", 0},
+		{"Äpfel2", "äpfel10", -1},
+		{"café10", "CAFÉ2", 1},
+		{"img_001_v2.png", "img_1_v10.png", -1},
+		{"123456789012345678901", "123456789012345678902", -1},
 	}
 
 	for _, tt := range tests {
@@ -27,6 +41,47 @@ func TestNaturalCompare(t *testing.T) {
 		if (tt.expected < 0 && got >= 0) || (tt.expected > 0 && got <= 0) || (tt.expected == 0 && got != 0) {
 			t.Errorf("NaturalCompare(%q, %q) = %d, expected sign %d", tt.s1, tt.s2, got, tt.expected)
 		}
+		// Verify antisymmetry: NaturalCompare(s2, s1) == -NaturalCompare(s1, s2).
+		rev := NaturalCompare(tt.s2, tt.s1)
+		if (got < 0 && rev <= 0) || (got > 0 && rev >= 0) || (got == 0 && rev != 0) {
+			t.Errorf("antisymmetry failed: NaturalCompare(%q, %q)=%d, reverse=%d", tt.s1, tt.s2, got, rev)
+		}
+	}
+}
+
+func TestNaturalCompare_ZeroAllocs(t *testing.T) {
+	pairs := [][2]string{
+		{"file2.txt", "file10.txt"},
+		{"version-1.9.2", "version-1.10.0"},
+		{"第2章_报告.pdf", "第10章_报告.pdf"},
+		{"Äpfel_002", "äpfel_10"},
+	}
+	allocs := testing.AllocsPerRun(1000, func() {
+		for _, p := range pairs {
+			_ = NaturalCompare(p[0], p[1])
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("NaturalCompare allocated %.2f allocs/run, want 0", allocs)
+	}
+}
+
+func BenchmarkNaturalCompare(b *testing.B) {
+	pairs := [][2]string{
+		{"IMG_0042.JPG", "IMG_0105.JPG"},
+		{"version-1.9.12-beta", "version-1.10.2-beta"},
+		{"第2章_项目报告_2026.pdf", "第10章_项目报告_2026.pdf"},
+		{"Report_Final_A.docx", "report_final_b.docx"},
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	sink := 0
+	for i := 0; i < b.N; i++ {
+		p := pairs[i&3]
+		sink += NaturalCompare(p[0], p[1])
+	}
+	if sink == 1<<62 {
+		b.Fatal("unreachable")
 	}
 }
 

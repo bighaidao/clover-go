@@ -209,7 +209,8 @@ func TestPreviewUpgrades_MarkdownCodeAndGIF(t *testing.T) {
 	_ = os.WriteFile(gifFile, minimalGIF, 0644)
 
 	coord := &Coordinator{
-		runOnMain: func(fn func()) { fn() },
+		ShowPreview: true,
+		runOnMain:   func(fn func()) { fn() },
 	}
 
 	// 1. Test Markdown

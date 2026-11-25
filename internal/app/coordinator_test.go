@@ -9,8 +9,10 @@ import (
 
 	"github.com/bighaidao/clover-go/internal/config"
 	"github.com/bighaidao/clover-go/internal/domain"
+	"github.com/bighaidao/clover-go/internal/fs"
 	"github.com/bighaidao/clover-go/internal/icon"
 	"github.com/bighaidao/clover-go/internal/macos"
+	"github.com/egoist/mygo"
 )
 
 func setupTestCoordinator(t *testing.T) (*Coordinator, string) {
@@ -303,9 +305,9 @@ func TestToggleColumnVisible(t *testing.T) {
 	if coord.HideColCreateTime || coord.HideColModTime || coord.HideColSize || coord.HideColKind {
 		t.Errorf("expected every column visible after ResetAllColumns")
 	}
-	if coord.ColWidthName != 220 || coord.ColWidthCreateTime != 115 || coord.NameColManual {
-		t.Errorf("expected default widths after ResetAllColumns, got %v/%v/manual=%v",
-			coord.ColWidthName, coord.ColWidthCreateTime, coord.NameColManual)
+	if coord.ColWidthName != 220 || coord.ColWidthCreateTime != 132 || coord.ColWidthModTime != 132 || coord.ColWidthSize != 82 || coord.ColWidthKind != 100 || coord.NameColManual {
+		t.Errorf("expected default widths after ResetAllColumns, got %v/%v/%v/%v/%v/manual=%v",
+			coord.ColWidthName, coord.ColWidthCreateTime, coord.ColWidthModTime, coord.ColWidthSize, coord.ColWidthKind, coord.NameColManual)
 	}
 }
 
@@ -388,5 +390,377 @@ func TestCoordinator_ReloadCurrentTab(t *testing.T) {
 	}
 	if searchMode {
 		t.Error("expected search mode to be left after ReloadCurrentTab")
+	}
+}
+
+func TestCoordinator_TogglePreviewPersistenceAndLazyLoad(t *testing.T) {
+	tempDir := t.TempDir()
+	prefs, err := config.NewPrefsManager(filepath.Join(tempDir, "prefs.json"))
+	if err != nil {
+		t.Fatalf("NewPrefsManager: %v", err)
+	}
+	spaces, err := config.NewWorkspaceManager(filepath.Join(tempDir, "spaces.json"))
+	if err != nil {
+		t.Fatalf("NewWorkspaceManager: %v", err)
+	}
+
+	var mu sync.Mutex
+	coord := NewCoordinator(tempDir, prefs, spaces, nil, func(f func()) {
+		mu.Lock()
+		defer mu.Unlock()
+		f()
+	})
+	defer coord.Close()
+
+	if !coord.ShowPreview {
+		t.Fatalf("expected ShowPreview=true by default")
+	}
+
+	samplePath := filepath.Join(tempDir, "notes.txt")
+	if err := os.WriteFile(samplePath, []byte("hello lazy preview"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	item := domain.FileInfo{
+		Name:    "notes.txt",
+		Path:    samplePath,
+		Size:    18,
+		ModTime: time.Now(),
+	}
+	pane := coord.Tabs.ActiveTab().ActivePane()
+	pane.DisplayEntries = []domain.FileInfo{item}
+	pane.SelectedIdx = 0
+
+	// 1. Toggle off: persists false and skips background preview I/O.
+	coord.TogglePreview()
+	if coord.ShowPreview {
+		t.Fatalf("expected ShowPreview=false after TogglePreview")
+	}
+	if coord.Prefs.Get().ShowPreview {
+		t.Errorf("expected ShowPreview=false persisted to prefs")
+	}
+
+	onDoneCalled := false
+	coord.LoadPreview(item, func() {
+		onDoneCalled = true
+	})
+	time.Sleep(30 * time.Millisecond)
+	mu.Lock()
+	hiddenPreview := coord.CurrentPreview
+	mu.Unlock()
+	if onDoneCalled {
+		t.Errorf("expected LoadPreview to return early without invoking onDone when ShowPreview=false")
+	}
+	if hiddenPreview != nil {
+		t.Errorf("expected CurrentPreview=nil when ShowPreview=false, got %+v", hiddenPreview)
+	}
+
+	// 2. Toggle back on: persists true and immediately triggers LoadPreview for active selection.
+	coord.TogglePreview()
+	if !coord.ShowPreview {
+		t.Fatalf("expected ShowPreview=true after second TogglePreview")
+	}
+	if !coord.Prefs.Get().ShowPreview {
+		t.Errorf("expected ShowPreview=true persisted to prefs")
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	var snippet string
+	var previewPath string
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		if coord.CurrentPreview != nil {
+			previewPath = coord.CurrentPreview.Path
+			snippet = coord.CurrentPreview.Snippet
+		}
+		mu.Unlock()
+		if previewPath == samplePath && snippet != "" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if previewPath != samplePath || snippet != "hello lazy preview" {
+		t.Errorf("expected lazy preview to populate on TogglePreview(false->true), got path=%q snippet=%q", previewPath, snippet)
+	}
+}
+
+func TestCoordinator_SidebarAndPreviewWidthClamps(t *testing.T) {
+	tempDir := t.TempDir()
+	prefsPath := filepath.Join(tempDir, "prefs.json")
+	spacesPath := filepath.Join(tempDir, "spaces.json")
+
+	prefs, err := config.NewPrefsManager(prefsPath)
+	if err != nil {
+		t.Fatalf("NewPrefsManager: %v", err)
+	}
+	spaces, err := config.NewWorkspaceManager(spacesPath)
+	if err != nil {
+		t.Fatalf("NewWorkspaceManager: %v", err)
+	}
+
+	// 1. SidebarWidth 320px must be preserved (previously rejected >300 and reset to 155).
+	p := prefs.Get()
+	p.SidebarWidth = 320
+	p.PreviewWidth = 480
+	if err := prefs.Save(p); err != nil {
+		t.Fatalf("Save prefs: %v", err)
+	}
+	coord := NewCoordinator(tempDir, prefs, spaces, nil, func(f func()) { f() })
+	defer coord.Close()
+	if coord.SidebarWidth != 320 {
+		t.Errorf("expected SidebarWidth=320 preserved, got %v", coord.SidebarWidth)
+	}
+	if coord.PreviewWidth != 480 {
+		t.Errorf("expected PreviewWidth=480 preserved, got %v", coord.PreviewWidth)
+	}
+
+	// 2. Out-of-bounds values clamp into 120..320 and 220..480.
+	p.SidebarWidth = 450
+	p.PreviewWidth = 180
+	if err := prefs.Save(p); err != nil {
+		t.Fatalf("Save out-of-bounds prefs: %v", err)
+	}
+	coord2 := NewCoordinator(tempDir, prefs, spaces, nil, func(f func()) { f() })
+	defer coord2.Close()
+	if coord2.SidebarWidth != 320 {
+		t.Errorf("expected SidebarWidth clamped to 320, got %v", coord2.SidebarWidth)
+	}
+	if coord2.PreviewWidth != 220 {
+		t.Errorf("expected PreviewWidth clamped to 220, got %v", coord2.PreviewWidth)
+	}
+
+	// 3. Drag resize clamps PreviewWidth to 220..480.
+	coord2.UpdatePreviewWidthInMemory(500)
+	if coord2.PreviewWidth != 220 {
+		t.Errorf("expected drag min clamp 220, got %v", coord2.PreviewWidth)
+	}
+	coord2.UpdatePreviewWidthInMemory(-500)
+	if coord2.PreviewWidth != 480 {
+		t.Errorf("expected drag max clamp 480, got %v", coord2.PreviewWidth)
+	}
+	coord2.CancelPreviewDrag()
+}
+
+func TestWindowRegistry_SaveSessionBeforeQuitAndLastWindowClose(t *testing.T) {
+	tempDir := t.TempDir()
+	sessionFile := filepath.Join(tempDir, "session.json")
+
+	coord1, dir1 := setupTestCoordinator(t)
+	defer coord1.Close()
+	sub1 := filepath.Join(dir1, "sub1")
+	_ = os.Mkdir(sub1, 0o755)
+	coord1.Tabs.NewTab(sub1)
+
+	coord2, dir2 := setupTestCoordinator(t)
+	defer coord2.Close()
+
+	// Scenario A: App quit snapshots all open windows before Unregister runs.
+	reg := NewWindowRegistry(sessionFile, nil)
+	reg.Register("main", nil, coord1)
+	reg.Register("win2", nil, coord2)
+
+	if err := reg.SaveSessionBeforeQuit(); err != nil {
+		t.Fatalf("SaveSessionBeforeQuit: %v", err)
+	}
+	reg.Unregister("main")
+	reg.Unregister("win2")
+
+	data, err := reg.LoadSession()
+	if err != nil {
+		t.Fatalf("LoadSession after quit: %v", err)
+	}
+	if len(data.Windows) != 2 {
+		t.Fatalf("expected 2 windows preserved in session after quit, got %d (%+v)", len(data.Windows), data.Windows)
+	}
+
+	// Scenario B: Closing the last window without quit saves BEFORE deleting the window.
+	sessionFile2 := filepath.Join(tempDir, "session2.json")
+	reg2 := NewWindowRegistry(sessionFile2, nil)
+	reg2.Register("main", nil, coord1)
+	reg2.Unregister("main")
+
+	if reg2.Count() != 0 {
+		t.Errorf("expected 0 windows after Unregister, got %d", reg2.Count())
+	}
+	data2, err := reg2.LoadSession()
+	if err != nil {
+		t.Fatalf("LoadSession after last window close: %v", err)
+	}
+	if len(data2.Windows) != 1 || len(data2.Windows[0].Tabs) != 2 || data2.Windows[0].Tabs[1] != sub1 {
+		t.Errorf("expected last window tabs preserved instead of empty slice, got %+v", data2.Windows)
+	}
+	_ = dir2
+}
+
+func TestWindowRegistry_DetachedWindowLifecycleAndZeroWindowQuit(t *testing.T) {
+	tempDir := t.TempDir()
+	sessionFile := filepath.Join(tempDir, "session.json")
+
+	mainCoord, dir1 := setupTestCoordinator(t)
+	defer mainCoord.Close()
+	sub1 := filepath.Join(dir1, "sub1")
+	_ = os.Mkdir(sub1, 0o755)
+	mainCoord.Tabs.NewTab(sub1)
+
+	var detachedIDs []string
+	var detachedCoords []*Coordinator
+	var reg *WindowRegistry
+	reg = NewWindowRegistry(sessionFile, func(tab *TabState, _ *mygo.Point) {
+		id := reg.NextDetachedID()
+		c, _ := setupTestCoordinator(t)
+		c.Tabs.ActiveTab().Path = tab.Path
+		reg.Register(id, nil, c)
+		c.OnDetach = func(tabIdx int) {
+			reg.DetachTab(id, tabIdx, nil)
+		}
+		detachedIDs = append(detachedIDs, id)
+		detachedCoords = append(detachedCoords, c)
+	})
+
+	reg.Register("main", nil, mainCoord)
+	reg.DetachTab("main", 1, nil)
+
+	if reg.Count() != 2 {
+		t.Fatalf("expected 2 registered windows after detach, got %d", reg.Count())
+	}
+	if len(detachedIDs) != 1 || detachedIDs[0] != "detached-1" {
+		t.Fatalf("expected detached-1 ID, got %v", detachedIDs)
+	}
+
+	// Recursive detach from detached-1 should also register detached-2.
+	sub2 := filepath.Join(dir1, "sub2")
+	_ = os.Mkdir(sub2, 0o755)
+	detachedCoords[0].Tabs.NewTab(sub2)
+	detachedCoords[0].OnDetach(1)
+	if reg.Count() != 3 || len(detachedIDs) != 2 || detachedIDs[1] != "detached-2" {
+		t.Fatalf("expected 3 windows with detached-2 after recursive detach, got count=%d ids=%v", reg.Count(), detachedIDs)
+	}
+
+	// Close main and detached-1, then close detached-2 (the last window).
+	reg.Unregister("main")
+	reg.Unregister("detached-1")
+	detachedCoords[0].Close()
+	reg.Unregister("detached-2")
+	detachedCoords[1].Close()
+
+	if reg.Count() != 0 {
+		t.Fatalf("expected 0 windows after unregistering all, got %d", reg.Count())
+	}
+
+	// Quitting with 0 open windows must NOT overwrite the last-window session with empty Windows.
+	if err := reg.SaveSessionBeforeQuit(); err != nil {
+		t.Fatalf("SaveSessionBeforeQuit with 0 windows: %v", err)
+	}
+
+	data, err := reg.LoadSession()
+	if err != nil {
+		t.Fatalf("LoadSession after 0-window quit: %v", err)
+	}
+	if len(data.Windows) != 1 || data.Windows[0].WindowID != "detached-2" || len(data.Windows[0].Tabs) != 1 || data.Windows[0].Tabs[0] != sub2 {
+		t.Errorf("expected last-window session preserved across 0-window quit, got %+v", data.Windows)
+	}
+}
+
+func TestCoordinator_PasteArchiveVirtualPathPreservesClipCut(t *testing.T) {
+	coord, tempDir := setupTestCoordinator(t)
+	defer coord.Close()
+
+	srcFile := filepath.Join(tempDir, "cut_me.txt")
+	if err := os.WriteFile(srcFile, []byte("precious"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	pane := coord.Tabs.ActiveTab().Left()
+	pane.DisplayEntries = []domain.FileInfo{
+		{Name: "cut_me.txt", Path: srcFile},
+	}
+	pane.SelectedIdx = 0
+
+	coord.CutSelected(pane)
+	if coord.Clipboard.Op != ClipCut || len(coord.Clipboard.Paths) != 1 {
+		t.Fatalf("expected ClipCut clipboard staged, got %+v", coord.Clipboard)
+	}
+
+	// Navigate pane to an archive virtual path and attempt Paste.
+	archiveVirtual := fs.FormatArchiveVirtualPath(filepath.Join(tempDir, "bundle.zip"), "")
+	pane.Path = archiveVirtual
+	coord.Paste(pane)
+
+	if coord.ToastMessage == "" {
+		t.Errorf("expected toast warning when pasting into archive virtual path")
+	}
+	if coord.Clipboard.Op != ClipCut || len(coord.Clipboard.Paths) != 1 || coord.Clipboard.Paths[0] != srcFile {
+		t.Errorf("expected ClipCut clipboard preserved after rejected archive paste, got %+v", coord.Clipboard)
+	}
+	if _, err := os.Stat(srcFile); err != nil {
+		t.Errorf("expected source file untouched after rejected archive paste: %v", err)
+	}
+}
+
+func TestCoordinator_PreviewGenPreventsStaleStateAfterHideOrClose(t *testing.T) {
+	tempDir := t.TempDir()
+	prefs, err := config.NewPrefsManager(filepath.Join(tempDir, "prefs.json"))
+	if err != nil {
+		t.Fatalf("NewPrefsManager: %v", err)
+	}
+	spaces, err := config.NewWorkspaceManager(filepath.Join(tempDir, "spaces.json"))
+	if err != nil {
+		t.Fatalf("NewWorkspaceManager: %v", err)
+	}
+
+	// Gate runOnMain so we can deterministically invalidate preview while the
+	// background LoadPreview goroutine is in flight.
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var mu sync.Mutex
+	coord := NewCoordinator(tempDir, prefs, spaces, nil, func(f func()) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release
+		mu.Lock()
+		defer mu.Unlock()
+		f()
+	})
+	defer coord.Close()
+
+	samplePath := filepath.Join(tempDir, "doc.txt")
+	if err := os.WriteFile(samplePath, []byte("stale preview payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	item := domain.FileInfo{
+		Name:    "doc.txt",
+		Path:    samplePath,
+		Size:    21,
+		ModTime: time.Now(),
+	}
+
+	onDoneCalled := false
+	coord.LoadPreview(item, func() {
+		onDoneCalled = true
+	})
+
+	// Wait until the background goroutine reaches runOnMain.
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for LoadPreview goroutine to reach runOnMain")
+	}
+
+	// Hide/clear preview resources before the queued callback executes.
+	mu.Lock()
+	coord.ClosePreviewResources()
+	mu.Unlock()
+
+	close(release)
+	time.Sleep(30 * time.Millisecond)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if onDoneCalled {
+		t.Errorf("expected stale LoadPreview callback not to invoke onDone after ClosePreviewResources")
+	}
+	if coord.CurrentPreview != nil {
+		t.Errorf("expected CurrentPreview to remain nil after ClosePreviewResources, got %+v", coord.CurrentPreview)
 	}
 }

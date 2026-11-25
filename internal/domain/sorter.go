@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 // SortField defines the attribute to sort items by.
@@ -122,26 +123,86 @@ func compareKind(a, b FileInfo) int {
 	return NaturalCompare(a.Name, b.Name)
 }
 
+func isDigitRune(r rune) bool {
+	if r < utf8.RuneSelf {
+		return r >= '0' && r <= '9'
+	}
+	return unicode.IsDigit(r)
+}
+
+func toLowerRune(r rune) rune {
+	if r < utf8.RuneSelf {
+		if r >= 'A' && r <= 'Z' {
+			return r + ('a' - 'A')
+		}
+		return r
+	}
+	return unicode.ToLower(r)
+}
+
 // NaturalCompare compares strings naturally, treating embedded numeric sequences as numbers.
+// It iterates UTF-8 runes directly with zero heap allocations.
 func NaturalCompare(s1, s2 string) int {
-	r1, r2 := []rune(s1), []rune(s2)
-	len1, len2 := len(r1), len(r2)
+	len1, len2 := len(s1), len(s2)
 	i, j := 0, 0
 
 	for i < len1 && j < len2 {
-		ch1, ch2 := r1[i], r2[j]
+		var ch1, ch2 rune
+		var w1, w2 int
 
-		if unicode.IsDigit(ch1) && unicode.IsDigit(ch2) {
+		if b1 := s1[i]; b1 < utf8.RuneSelf {
+			ch1, w1 = rune(b1), 1
+		} else {
+			ch1, w1 = utf8.DecodeRuneInString(s1[i:])
+		}
+		if b2 := s2[j]; b2 < utf8.RuneSelf {
+			ch2, w2 = rune(b2), 1
+		} else {
+			ch2, w2 = utf8.DecodeRuneInString(s2[j:])
+		}
+
+		if isDigitRune(ch1) && isDigitRune(ch2) {
 			numStart1, numStart2 := i, j
-			for i < len1 && unicode.IsDigit(r1[i]) {
-				i++
+			i += w1
+			for i < len1 {
+				var r rune
+				var w int
+				if b := s1[i]; b < utf8.RuneSelf {
+					r, w = rune(b), 1
+				} else {
+					r, w = utf8.DecodeRuneInString(s1[i:])
+				}
+				if !isDigitRune(r) {
+					break
+				}
+				i += w
 			}
-			for j < len2 && unicode.IsDigit(r2[j]) {
-				j++
+			j += w2
+			for j < len2 {
+				var r rune
+				var w int
+				if b := s2[j]; b < utf8.RuneSelf {
+					r, w = rune(b), 1
+				} else {
+					r, w = utf8.DecodeRuneInString(s2[j:])
+				}
+				if !isDigitRune(r) {
+					break
+				}
+				j += w
 			}
 
-			n1Str := strings.TrimLeft(string(r1[numStart1:i]), "0")
-			n2Str := strings.TrimLeft(string(r2[numStart2:j]), "0")
+			n1 := numStart1
+			for n1 < i && s1[n1] == '0' {
+				n1++
+			}
+			n2 := numStart2
+			for n2 < j && s2[n2] == '0' {
+				n2++
+			}
+
+			n1Str := s1[n1:i]
+			n2Str := s2[n2:j]
 
 			if len(n1Str) != len(n2Str) {
 				if len(n1Str) < len(n2Str) {
@@ -158,16 +219,16 @@ func NaturalCompare(s1, s2 string) int {
 			continue
 		}
 
-		lower1 := unicode.ToLower(ch1)
-		lower2 := unicode.ToLower(ch2)
+		lower1 := toLowerRune(ch1)
+		lower2 := toLowerRune(ch2)
 		if lower1 != lower2 {
 			if lower1 < lower2 {
 				return -1
 			}
 			return 1
 		}
-		i++
-		j++
+		i += w1
+		j += w2
 	}
 
 	if i < len1 {
