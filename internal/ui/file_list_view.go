@@ -21,7 +21,7 @@ func FileListViewForPane(c *ui.Context, coord *app.Coordinator, pane *app.PaneSt
 	// selection, as in Finder.
 	clickedHead := false
 
-	container := ui.Column(c).Grow(1).FillHeight()
+	container := ui.Column(c).Grow(1).MinWidth(0).FillHeight()
 	BindFileDropTarget(c, container, pane.Path, coord)
 	container.ContextMenu(func(m *ui.Menu) {
 		ShowEmptyAreaContextMenu(m, coord, pane)
@@ -99,10 +99,30 @@ func FileListViewForPane(c *ui.Context, coord *app.Coordinator, pane *app.PaneSt
 	}
 }
 
-// columnMinTotalWidth sums the name minimum and the visible metadata columns,
-// so the header and the rows scroll sideways together.
+const (
+	defaultNameMinWidth       float32 = 160
+	tableRowHorizontalPadding float32 = 16 // Padding(0, 8) left + right
+)
+
+func nameMinWidth(coord *app.Coordinator) float32 {
+	if coord.NameColManual && coord.ColWidthName > 0 {
+		if coord.ColWidthName < 80 {
+			return 80
+		}
+		return coord.ColWidthName
+	}
+	return defaultNameMinWidth
+}
+
+func hasVisibleMetaColumn(coord *app.Coordinator) bool {
+	return !coord.HideColCreateTime || !coord.HideColModTime || !coord.HideColSize || !coord.HideColKind
+}
+
+// columnMinTotalWidth sums horizontal row padding, the name minimum (or manual
+// enlarged width), the visible metadata columns, and the 8 DIP inter-column
+// gutters, so the header and rows scroll sideways together without compression.
 func columnMinTotalWidth(coord *app.Coordinator) float32 {
-	w := float32(120)
+	w := tableRowHorizontalPadding + nameMinWidth(coord)
 	visible := 1
 	if !coord.HideColCreateTime {
 		w += coord.ColWidthCreateTime
@@ -120,8 +140,11 @@ func columnMinTotalWidth(coord *app.Coordinator) float32 {
 		w += coord.ColWidthKind
 		visible++
 	}
-	// One 8 DIP gutter after each visible column.
-	return w + float32(visible)*8
+	// One 8 DIP gutter strictly between adjacent visible columns.
+	if visible > 1 {
+		w += float32(visible-1) * 8
+	}
+	return w
 }
 
 
@@ -175,7 +198,7 @@ func renderTableRow(c *ui.Context, coord *app.Coordinator, pane *app.PaneState, 
 
 	clicked := false
 	row.Children(func() {
-		hit := ui.ButtonBase(c).Grow(1).FillHeight().Justify(ui.Start).AlignItems(ui.Center)
+		hit := ui.ButtonBase(c).Grow(1).MinWidth(0).FillHeight().Justify(ui.Start).AlignItems(ui.Center)
 		hit.Children(func() {
 			renderNameCell(c, coord, pane, item, i, invertText, isRenaming)
 			renderMetaCells(c, coord, item, now, invertText)
@@ -216,12 +239,9 @@ func renderTableRow(c *ui.Context, coord *app.Coordinator, pane *app.PaneState, 
 
 func renderNameCell(c *ui.Context, coord *app.Coordinator, pane *app.PaneState, item domain.FileInfo, i int, invertText, isRenaming bool) {
 	t := c.Theme()
-	name := ui.Row(c).AlignItems(ui.Center).Gap(8).Clip()
-	if coord.NameColManual {
-		name.Width(coord.ColWidthName).Shrink(0)
-	} else {
-		name.Grow(1).Shrink(1).MinWidth(0)
-	}
+	// Keep Name elastic (Grow(1)) with Shrink(0) + MinWidth so wide windows
+	// never leave a right-side void while narrow viewports scroll cleanly.
+	name := ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).Shrink(0).MinWidth(nameMinWidth(coord)).Clip()
 
 	iconCol := t.TextMuted
 	textCol := t.Text
@@ -262,7 +282,9 @@ func renderNameCell(c *ui.Context, coord *app.Coordinator, pane *app.PaneState, 
 		}
 	})
 
-	ui.Box(c).Width(8)
+	if hasVisibleMetaColumn(coord) {
+		ui.Box(c).Width(8).Shrink(0)
+	}
 }
 
 func renderMetaCells(c *ui.Context, coord *app.Coordinator, item domain.FileInfo, now time.Time, invertText bool) {
@@ -273,10 +295,13 @@ func renderMetaCells(c *ui.Context, coord *app.Coordinator, item domain.FileInfo
 		col = t.AccentText.Alpha(0.92)
 	}
 
-	emit := func(text string, w float32) {
-		ui.Text(c, text).FontSize(11).TextColor(col).Width(w).SingleLine().FontFeatures("tnum")
-		ui.Box(c).Width(8)
+	type metaCell struct {
+		text     string
+		width    float32
+		alignEnd bool
 	}
+	var cells [4]metaCell
+	n := 0
 
 	if !coord.HideColCreateTime {
 		createTimeText := domain.FormatModTime(item.CreateTime, now)
@@ -285,19 +310,42 @@ func renderMetaCells(c *ui.Context, coord *app.Coordinator, item domain.FileInfo
 			// a bare placeholder so the column stays informative.
 			createTimeText = domain.FormatModTime(item.ModTime, now)
 		}
-		emit(createTimeText, coord.ColWidthCreateTime)
+		cells[n] = metaCell{text: createTimeText, width: coord.ColWidthCreateTime}
+		n++
 	}
 	if !coord.HideColModTime {
-		emit(domain.FormatModTime(item.ModTime, now), coord.ColWidthModTime)
+		cells[n] = metaCell{text: domain.FormatModTime(item.ModTime, now), width: coord.ColWidthModTime}
+		n++
 	}
 	if !coord.HideColSize {
 		sz := "--"
 		if !item.IsDir || item.IsAppBundle {
 			sz = domain.FormatSize(item.Size)
 		}
-		emit(sz, coord.ColWidthSize)
+		cells[n] = metaCell{text: sz, width: coord.ColWidthSize, alignEnd: true}
+		n++
 	}
 	if !coord.HideColKind {
-		emit(item.Kind, coord.ColWidthKind)
+		cells[n] = metaCell{text: item.Kind, width: coord.ColWidthKind}
+		n++
+	}
+
+	for idx := 0; idx < n; idx++ {
+		cell := cells[idx]
+		txt := ui.Text(c, cell.text).
+			FontSize(11).
+			TextColor(col).
+			Width(cell.width).
+			Padding(0, 4).
+			Shrink(0).
+			Clip().
+			SingleLine().
+			FontFeatures("tnum")
+		if cell.alignEnd {
+			txt.TextAlign(ui.End)
+		}
+		if idx < n-1 {
+			ui.Box(c).Width(8).Shrink(0)
+		}
 	}
 }

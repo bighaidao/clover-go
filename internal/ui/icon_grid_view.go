@@ -13,7 +13,7 @@ func IconGridViewForPane(c *ui.Context, coord *app.Coordinator, pane *app.PaneSt
 		return
 	}
 
-	container := ui.Column(c).Grow(1).FillHeight()
+	container := ui.Column(c).Grow(1).MinWidth(0).FillHeight()
 	BindFileDropTarget(c, container, pane.Path, coord)
 	container.ContextMenu(func(m *ui.Menu) {
 		ShowEmptyAreaContextMenu(m, coord, pane)

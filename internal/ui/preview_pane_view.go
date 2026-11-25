@@ -2,7 +2,9 @@ package ui
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/bighaidao/clover-go/internal/app"
 	"github.com/bighaidao/clover-go/internal/domain"
@@ -12,6 +14,18 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 )
 
+var (
+	cachedHomeDirOnce sync.Once
+	cachedHomeDir     string
+)
+
+func userHomeDir() string {
+	cachedHomeDirOnce.Do(func() {
+		cachedHomeDir, _ = os.UserHomeDir()
+	})
+	return cachedHomeDir
+}
+
 // PreviewPaneView renders the right-side inspector panel (⇧⌘P / ⌘I).
 func PreviewPaneView(c *ui.Context, coord *app.Coordinator, activeTab *app.TabState) {
 	t := c.Theme()
@@ -20,47 +34,77 @@ func PreviewPaneView(c *ui.Context, coord *app.Coordinator, activeTab *app.TabSt
 	pane := activeTab.ActivePane()
 	pWidth := clampedPreviewWidth(coord.PreviewWidth)
 
-	renderPreviewResizer(c, coord)
+	ui.Column(c).Width(pWidth).Shrink(0).FillHeight().Clip().Background(pal.Sidebar).Children(func() {
+		renderPreviewResizer(c, coord)
+		renderPreviewTopBar(c, coord)
+		ui.Box(c).Height(1).FillWidth().Background(pal.Line).Shrink(0)
 
-	ui.Column(c).Width(pWidth).FillHeight().Background(pal.Sidebar).Padding(12, 10).Gap(10).Children(func() {
 		preview := coord.CurrentPreview
 		if preview == nil || pane.SelectedIdx < 0 {
-			renderFolderOverview(c, coord, pane)
+			ui.Scroll(c).Grow(1).FillWidth().MinWidth(0).Padding(12, 10).Gap(10).Children(func() {
+				renderFolderOverview(c, coord, pane)
+			})
 			return
 		}
 
 		if preview.IsMarkdown {
-			renderMarkdownPane(c, coord, pane, preview, pWidth)
+			ui.Column(c).Grow(1).FillWidth().MinWidth(0).Padding(10, 10).Gap(10).Children(func() {
+				renderMarkdownPane(c, coord, pane, preview, pWidth)
+			})
 			return
 		}
 
-		renderHeaderPreview(c, coord, preview, pWidth)
-		ui.Box(c).Height(1).Background(pal.Line)
+		ui.Scroll(c).Grow(1).FillWidth().MinWidth(0).Padding(10, 10).Gap(10).Children(func() {
+			renderHeaderPreview(c, coord, preview, pWidth)
+			ui.Box(c).Height(1).FillWidth().Background(pal.Line)
 
-		renderMetadataSection(c, preview)
-		ui.Box(c).Height(1).Background(pal.Line)
+			renderMetadataSection(c, preview)
+			ui.Box(c).Height(1).FillWidth().Background(pal.Line)
 
-		renderColorTagsPicker(c, coord, pane, preview)
-		ui.Box(c).Height(1).Background(pal.Line)
+			renderColorTagsPicker(c, coord, pane, preview)
+			ui.Box(c).Height(1).FillWidth().Background(pal.Line)
 
-		renderQuickActions(c, coord, preview)
+			renderQuickActions(c, coord, preview)
 
-		if !preview.IsBinary && preview.Snippet != "" {
-			ui.Box(c).Height(1).Background(pal.Line)
-			renderSnippetPreview(c, coord, pane, preview)
+			if !preview.IsBinary && preview.Snippet != "" {
+				ui.Box(c).Height(1).FillWidth().Background(pal.Line)
+				renderSnippetPreview(c, coord, pane, preview)
+			}
+		})
+	})
+}
+
+func renderPreviewTopBar(c *ui.Context, coord *app.Coordinator) {
+	t := c.Theme()
+	ui.Row(c).FillWidth().MinWidth(0).Height(28).Padding(0, 10).Justify(ui.SpaceBetween).AlignItems(ui.Center).Shrink(0).Children(func() {
+		ui.Text(c, "简介").FontSize(11).FontWeight(600).TextColor(t.TextMuted).SingleLine().Shrink(0)
+		btnHide := ui.ButtonBase(c).
+			Label("隐藏预览栏 (⇧⌘P / ⌘I)").
+			Tooltip("隐藏预览栏 (⇧⌘P / ⌘I)").
+			Padding(3).Radius(4).AlignItems(ui.Center).Shrink(0)
+		if btnHide.Pressed() {
+			btnHide.Background(t.Text.Alpha(0.15))
+		} else if btnHide.Hovered() {
+			btnHide.Background(t.Text.Alpha(0.08))
+		}
+		btnHide.Children(func() {
+			ui.Icon(c, IcClose).Size(12, 12).TextColor(t.TextMuted)
+		})
+		if btnHide.Clicked() {
+			coord.TogglePreview()
 		}
 	})
 }
 
 func clampedPreviewWidth(w float32) float32 {
-	if w < 180 || w > 500 {
-		return 250
+	if w < 220 || w > 480 {
+		return 260
 	}
 	return w
 }
 
 func renderPreviewResizer(c *ui.Context, coord *app.Coordinator) {
-	resizer := ui.Box(c).Absolute().Left(-4).Top(0).Width(8).FillHeight().Cursor(ui.CursorResizeEW).ZIndex(10)
+	resizer := ui.Box(c).Absolute().Left(0).Top(0).Width(6).FillHeight().Cursor(ui.CursorResizeEW).ZIndex(10)
 	if dx, _, ok := resizer.Dragged(); ok && dx != 0 {
 		coord.UpdatePreviewWidthInMemory(dx)
 	}
@@ -78,7 +122,7 @@ func renderFolderOverview(c *ui.Context, coord *app.Coordinator, pane *app.PaneS
 	if pane.Path == "/" {
 		title = "Macintosh HD"
 	}
-	ui.Column(c).AlignItems(ui.Center).Gap(8).Padding(20, 0).Children(func() {
+	ui.Column(c).FillWidth().MinWidth(0).Clip().AlignItems(ui.Center).Gap(8).Padding(20, 0).Children(func() {
 		var bmp *ui.Bitmap
 		if coord.Icons != nil {
 			bmp = coord.Icons.GetOrQueue(pane.Path, 0, 0, 128, func() {
@@ -90,8 +134,8 @@ func renderFolderOverview(c *ui.Context, coord *app.Coordinator, pane *app.PaneS
 		} else {
 			ui.Icon(c, IcFolder).Size(56, 56).TextColor(t.Accent)
 		}
-		ui.Text(c, title).FontSize(14).FontWeight(600).TextColor(t.Text)
-		ui.Text(c, domain.CollapseHome(pane.Path, "")).FontSize(11).TextColor(t.TextMuted).FillWidth().SingleLine().TextAlign(ui.Center).Tooltip(pane.Path)
+		ui.Text(c, title).FontSize(14).FontWeight(600).TextColor(t.Text).FillWidth().MinWidth(0).SingleLine().TextAlign(ui.Center).Tooltip(title)
+		ui.Text(c, domain.CollapseHome(pane.Path, userHomeDir())).FontSize(11).TextColor(t.TextMuted).FillWidth().MinWidth(0).SingleLine().TruncateStart().TextAlign(ui.Center).Tooltip(pane.Path)
 		ui.Text(c, fmtItemCount(len(pane.DisplayEntries))).FontSize(11).TextColor(t.TextMuted)
 	})
 }
@@ -131,9 +175,12 @@ func renderHeaderCanvas(c *ui.Context, coord *app.Coordinator, prev *app.Preview
 		if coord.CurrentVideoPlayer != nil && coord.CurrentVideoPath == prev.Path {
 			ui.Video(c, coord.CurrentVideoPlayer).Size(canvasW-16, canvasH-24).Fit(ui.Contain)
 		} else {
-			bmp := coord.Icons.GetOrQueue(prev.Path, prev.ModTimeUnix, prev.Size, 512, func() {
-				c.Services().Invalidate()
-			})
+			var bmp *ui.Bitmap
+			if coord.Icons != nil {
+				bmp = coord.Icons.GetOrQueue(prev.Path, prev.ModTimeUnix, prev.Size, 512, func() {
+					c.Services().Invalidate()
+				})
+			}
 			if bmp != nil {
 				ui.Image(c, bmp).Size(canvasW-16, canvasH-24).Fit(ui.Contain)
 			} else {
@@ -153,8 +200,8 @@ func renderHeaderCanvas(c *ui.Context, coord *app.Coordinator, prev *app.Preview
 
 func renderHeaderTitle(c *ui.Context, prev *app.PreviewSnapshot) {
 	t := c.Theme()
-	ui.Column(c).AlignItems(ui.Center).Gap(2).Children(func() {
-		ui.Text(c, prev.Name).FontSize(13).FontWeight(600).TextColor(t.Text).Lines(1, 2).TextAlign(ui.Center).FillWidth().Tooltip(prev.Path)
+	ui.Column(c).FillWidth().MinWidth(0).Clip().AlignItems(ui.Center).Gap(2).Children(func() {
+		ui.Text(c, prev.Name).FontSize(13).FontWeight(600).TextColor(t.Text).Lines(1, 2).TextAlign(ui.Center).FillWidth().MinWidth(0).Tooltip(prev.Path)
 
 		subText := prev.Kind
 		if prev.IsGIF {
@@ -167,30 +214,33 @@ func renderHeaderTitle(c *ui.Context, prev *app.PreviewSnapshot) {
 		} else if prev.ImageDimensions != "" {
 			subText = fmt.Sprintf("%s · %s", prev.Kind, prev.ImageDimensions)
 		}
-		ui.Text(c, subText).FontSize(11).TextColor(t.TextMuted)
+		ui.Text(c, subText).FontSize(11).TextColor(t.TextMuted).SingleLine().FillWidth().MinWidth(0).TextAlign(ui.Center).Tooltip(subText)
 	})
 }
 
 func renderMetadataSection(c *ui.Context, prev *app.PreviewSnapshot) {
-	ui.Column(c).Gap(4).Children(func() {
-		metaRow(c, "大小", domain.FormatSize(prev.Size))
+	ui.Column(c).FillWidth().MinWidth(0).Clip().Gap(4).Children(func() {
+		metaRow(c, "大小", domain.FormatSize(prev.Size), false)
 		if prev.ImageDimensions != "" {
-			metaRow(c, "尺寸", prev.ImageDimensions)
+			metaRow(c, "尺寸", prev.ImageDimensions, false)
 		}
 		if prev.PDFPages > 0 {
-			metaRow(c, "页数", fmt.Sprintf("%d 页", prev.PDFPages))
+			metaRow(c, "页数", fmt.Sprintf("%d 页", prev.PDFPages), false)
 		}
-		metaRow(c, "修改时间", prev.ModTime)
-		metaRow(c, "权限", prev.Mode)
-		metaRow(c, "路径", domain.CollapseHome(prev.Path, ""))
+		metaRow(c, "修改时间", prev.ModTime, false)
+		metaRow(c, "权限", prev.Mode, false)
+		metaRow(c, "路径", domain.CollapseHome(prev.Path, userHomeDir()), true)
 	})
 }
 
-func metaRow(c *ui.Context, label, val string) {
+func metaRow(c *ui.Context, label, val string, truncateStart bool) {
 	t := c.Theme()
-	ui.Row(c).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-		ui.Text(c, label).FontSize(11).TextColor(t.TextMuted).Width(60).Shrink(0)
-		ui.Text(c, val).FontSize(11).TextColor(t.Text).SingleLine().Grow(1).Shrink(1).MinWidth(0).TextAlign(ui.End).Tooltip(val)
+	ui.Row(c).FillWidth().MinWidth(0).Clip().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(8).Children(func() {
+		ui.Text(c, label).FontSize(11).TextColor(t.TextMuted).Width(56).Shrink(0)
+		txt := ui.Text(c, val).FontSize(11).TextColor(t.Text).SingleLine().Grow(1).Shrink(1).MinWidth(0).TextAlign(ui.End).Tooltip(val)
+		if truncateStart {
+			txt.TruncateStart()
+		}
 	})
 }
 
@@ -216,8 +266,8 @@ func renderColorTagsPicker(c *ui.Context, coord *app.Coordinator, pane *app.Pane
 	t := c.Theme()
 	tags := getColorTagDefs(t)
 
-	ui.Column(c).Gap(6).Children(func() {
-		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+	ui.Column(c).FillWidth().MinWidth(0).Gap(6).Children(func() {
+		ui.Row(c).FillWidth().MinWidth(0).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "Finder 颜色标签").FontSize(11).FontWeight(600).TextColor(t.TextMuted)
 			if prev.ColorTag != macos.TagNone {
 				btnClear := ui.ButtonBase(c).Padding(1, 4).Radius(3)
@@ -238,7 +288,7 @@ func renderColorTagsPicker(c *ui.Context, coord *app.Coordinator, pane *app.Pane
 
 func renderColorTagButtons(c *ui.Context, coord *app.Coordinator, pane *app.PaneState, prev *app.PreviewSnapshot, tags []colorTagDef) {
 	t := c.Theme()
-	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).FillWidth().MinWidth(0).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
 		for _, tg := range tags {
 			tagIdx := tg.Idx
 			tagName := tg.Name
@@ -267,18 +317,18 @@ func renderColorTagButtons(c *ui.Context, coord *app.Coordinator, pane *app.Pane
 }
 
 func renderQuickActions(c *ui.Context, coord *app.Coordinator, prev *app.PreviewSnapshot) {
-	ui.Row(c).Gap(6).Children(func() {
-		btnTerm := PillButton(c, IcTerminal, "终端", false)
+	ui.Row(c).FillWidth().MinWidth(0).Wrap().Gap(6).Children(func() {
+		btnTerm := PillButton(c, IcTerminal, "终端", false).Padding(4, 8).Shrink(0)
 		if btnTerm.Clicked() {
 			_ = macos.OpenInTerminal(prev.Path)
 		}
 
-		btnEdit := PillButton(c, IcEdit, "编辑", false)
+		btnEdit := PillButton(c, IcEdit, "编辑", false).Padding(4, 8).Shrink(0)
 		if btnEdit.Clicked() {
 			_ = macos.OpenInEditor(prev.Path)
 		}
 
-		btnCopy := PillButton(c, IcCopy, "复制路径", false)
+		btnCopy := PillButton(c, IcCopy, "复制路径", false).Padding(4, 8).Shrink(0)
 		if btnCopy.Clicked() {
 			_ = macos.CopyPath(prev.Path, "posix")
 		}
@@ -292,8 +342,8 @@ func renderSnippetPreview(c *ui.Context, coord *app.Coordinator, pane *app.PaneS
 	snippet := prev.Snippet
 	truncated := len(snippet) >= 32768
 
-	ui.Column(c).Gap(4).Children(func() {
-		ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
+	ui.Column(c).FillWidth().MinWidth(0).Gap(4).Children(func() {
+		ui.Row(c).FillWidth().MinWidth(0).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
 			title := "内容预览"
 			if prev.IsMarkdown {
 				title = "Markdown 预览"

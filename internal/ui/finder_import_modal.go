@@ -146,7 +146,7 @@ func renderFavRow(c *ui.Context, it *domain.FinderFavoriteItem) {
 			pathText += " (路径不存在)"
 			pathCol = ui.Hex("#FF3B30")
 		}
-		ui.Text(c, pathText).FontSize(10).TextColor(pathCol).Grow(1).Shrink(1).MinWidth(0).SingleLine().Tooltip(it.Path)
+		ui.Text(c, pathText).FontSize(10).TextColor(pathCol).Grow(1).Shrink(1).MinWidth(0).SingleLine().TruncateStart().Tooltip(it.Path)
 	})
 
 	if it.Exists && row.Clicked() {

@@ -12,11 +12,7 @@ import (
 func BindFileDragSource(c *ui.Context, elem ui.Element, coord *app.Coordinator, pane *app.PaneState, item domain.FileInfo, idx int) ui.Element {
 	var paths []string
 	if pane.Chosen.Has(item.Path) && pane.Chosen.Len() > 1 {
-		for _, entry := range pane.DisplayEntries {
-			if pane.Chosen.Has(entry.Path) {
-				paths = append(paths, entry.Path)
-			}
-		}
+		paths = pane.SelectedPaths()
 	} else {
 		paths = []string{item.Path}
 	}

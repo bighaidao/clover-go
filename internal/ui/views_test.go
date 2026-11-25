@@ -201,33 +201,33 @@ func TestFileListView_AdaptiveWindowAndColumnResize(t *testing.T) {
 		ttW.Frame()
 	}
 
-	// Adjust column width via coordinator
+	// Adjust column width via coordinator (default ColWidthCreateTime is 132)
 	coord.UpdateColWidth("create_time", 20)
-	if coord.ColWidthCreateTime != 135 {
-		t.Errorf("expected ColWidthCreateTime=135, got %v", coord.ColWidthCreateTime)
+	if coord.ColWidthCreateTime != 152 {
+		t.Errorf("expected ColWidthCreateTime=152, got %v", coord.ColWidthCreateTime)
 	}
 
 	// Reset column width
 	coord.ResetColWidth("create_time")
-	if coord.ColWidthCreateTime != 115 {
-		t.Errorf("expected ColWidthCreateTime=115, got %v", coord.ColWidthCreateTime)
+	if coord.ColWidthCreateTime != 132 {
+		t.Errorf("expected ColWidthCreateTime=132, got %v", coord.ColWidthCreateTime)
 	}
 
 	// Live drag widens without committing; cancel rolls back to the start.
 	coord.DragColWidth("create_time", 20)
-	if coord.ColWidthCreateTime != 135 {
-		t.Errorf("expected ColWidthCreateTime=135 during drag, got %v", coord.ColWidthCreateTime)
+	if coord.ColWidthCreateTime != 152 {
+		t.Errorf("expected ColWidthCreateTime=152 during drag, got %v", coord.ColWidthCreateTime)
 	}
 	coord.CancelColDrag("create_time")
-	if coord.ColWidthCreateTime != 115 {
-		t.Errorf("expected ColWidthCreateTime=115 after cancel, got %v", coord.ColWidthCreateTime)
+	if coord.ColWidthCreateTime != 132 {
+		t.Errorf("expected ColWidthCreateTime=132 after cancel, got %v", coord.ColWidthCreateTime)
 	}
 
 	// A released drag persists the new width.
 	coord.DragColWidth("create_time", 10)
 	coord.EndColDrag()
-	if coord.ColWidthCreateTime != 125 {
-		t.Errorf("expected ColWidthCreateTime=125 after commit, got %v", coord.ColWidthCreateTime)
+	if coord.ColWidthCreateTime != 142 {
+		t.Errorf("expected ColWidthCreateTime=142 after commit, got %v", coord.ColWidthCreateTime)
 	}
 }
 
