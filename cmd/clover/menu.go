@@ -97,14 +97,7 @@ func setupAppMenu(coord *app.Coordinator) {
 				}},
 				mygo.Separator(),
 				{Label: "显示简介", Accelerator: "CmdOrCtrl+I", Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-					activeTab := coord.Tabs.ActiveTab()
-					if activeTab != nil {
-						coord.ShowPreview = true
-						activePane := activeTab.ActivePane()
-						if activePane.SelectedIdx >= 0 && activePane.SelectedIdx < len(activePane.DisplayEntries) {
-							coord.LoadPreview(activePane.DisplayEntries[activePane.SelectedIdx], nil)
-						}
-					}
+					coord.TogglePreview()
 				}},
 				{Label: "移到废纸篓", Accelerator: "CmdOrCtrl+Backspace", Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 					activeTab := coord.Tabs.ActiveTab()
@@ -242,11 +235,11 @@ func setupAppMenu(coord *app.Coordinator) {
 				{Label: "重置分栏布局", Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 					coord.SidebarWidth = 155
 					coord.DualPaneRatio = 50
-					coord.PreviewWidth = 250
+					coord.PreviewWidth = 260
 					p := coord.Prefs.Get()
 					p.SidebarWidth = 155
 					p.DualPaneRatio = 50
-					p.PreviewWidth = 250
+					p.PreviewWidth = 260
 					_ = coord.Prefs.Save(p)
 					coord.Invalidate()
 				}},

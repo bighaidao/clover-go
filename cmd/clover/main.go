@@ -17,7 +17,7 @@ import (
 	mygo_ui "github.com/egoist/mygo/ui"
 )
 
-const version = "1.1.0"
+const version = "1.2.0"
 
 func main() {
 	if handleCLIFlags() {
@@ -63,8 +63,12 @@ func main() {
 
 	// 6. Launch Metal GPU window
 	sessionFile := filepath.Join(paths.RootDir, "session.json")
-	registry := app.NewWindowRegistry(sessionFile, func(tab *app.TabState, pos *mygo.Point) {
-		spawnDetachedWindow(tab, pos, prefsMgr, wsMgr, iconPipeline)
+	var registry *app.WindowRegistry
+	registry = app.NewWindowRegistry(sessionFile, func(tab *app.TabState, pos *mygo.Point) {
+		spawnDetachedWindow(tab, pos, prefsMgr, wsMgr, iconPipeline, registry)
+	})
+	mygo.App.OnBeforeQuit(func(_ *mygo.QuitEvent) {
+		_ = registry.SaveSessionBeforeQuit()
 	})
 
 	launchWindow(coord, appState, registry)
@@ -168,7 +172,7 @@ func launchWindow(coord *app.Coordinator, appState *ui.AppState, reg *app.Window
 	})
 }
 
-func spawnDetachedWindow(tab *app.TabState, pos *mygo.Point, prefs *config.PrefsManager, ws *config.WorkspaceManager, icons *icon.Pipeline) {
+func spawnDetachedWindow(tab *app.TabState, pos *mygo.Point, prefs *config.PrefsManager, ws *config.WorkspaceManager, icons *icon.Pipeline, reg *app.WindowRegistry) {
 	newCoord := app.NewCoordinator(tab.Path, prefs, ws, icons, ui.RunOnMain)
 	newCoord.WriteSysClipboard = mygo.Clipboard.WriteFiles
 	newCoord.ReadSysClipboard = mygo.Clipboard.ReadFiles
@@ -178,6 +182,8 @@ func spawnDetachedWindow(tab *app.TabState, pos *mygo.Point, prefs *config.Prefs
 		Title:                "CloverGo",
 		Width:                1000,
 		Height:               650,
+		MinWidth:             840,
+		MinHeight:            520,
 		TitleBarStyle:        mygo.TitleBarHidden,
 		TrafficLightPosition: &mygo.Point{X: 16, Y: 14},
 		Vibrancy:             mygo.VibrancySidebar,
@@ -188,11 +194,23 @@ func spawnDetachedWindow(tab *app.TabState, pos *mygo.Point, prefs *config.Prefs
 		opt.Y = pos.Y
 	}
 	newWin := mygo.NewWindow(opt)
+	var winID string
+	if reg != nil {
+		winID = reg.NextDetachedID()
+		reg.Register(winID, newWin, newCoord)
+		newCoord.OnDetach = func(tabIdx int) {
+			reg.DetachTab(winID, tabIdx, nil)
+		}
+	}
 	newCoord.SetInvalidate(func() {
 		newWin.Invalidate()
 	})
-	// Detached windows own their coordinator: tear down its watcher on close.
+	// Detached windows own their coordinator: unregister from the registry
+	// and tear down its watcher/preview resources on close.
 	newWin.OnClosed(func() {
+		if reg != nil && winID != "" {
+			reg.Unregister(winID)
+		}
 		newCoord.Close()
 	})
 	newWin.Show()
